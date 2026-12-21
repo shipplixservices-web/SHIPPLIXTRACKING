@@ -7,6 +7,7 @@ import StaticMap from "./StaticMap.tsx";
 import Timeline from "./Timeline.tsx";
 import ShipplixLogo from "./ShipplixLogo.tsx";
 import LatestShipmentUpdate from "./LatestShipmentUpdate.tsx";
+import { getRealMilestoneHistory } from "../utils/thirdPartyCarrier.ts";
 
 interface CustomerPortalProps {
   initialTrackingQuery?: string;
@@ -299,7 +300,11 @@ export default function CustomerPortal({ initialTrackingQuery = "" }: CustomerPo
                 {shipment.isPaused ? "On Hold / Postponed" : MILESTONES[shipment.currentMilestoneIndex].name}
               </span>
               <span className="text-[11px] text-gray-500 font-mono mt-1">
-                Last Update: {new Date(shipment.milestoneHistory[shipment.milestoneHistory.length - 1]?.timestamp || "").toLocaleString()}
+                Last Update: {(() => {
+                  const realHistory = getRealMilestoneHistory(shipment.milestoneHistory);
+                  const lastTs = realHistory[realHistory.length - 1]?.timestamp;
+                  return lastTs ? new Date(lastTs).toLocaleString() : "Information not yet available";
+                })()}
               </span>
             </div>
           </div>

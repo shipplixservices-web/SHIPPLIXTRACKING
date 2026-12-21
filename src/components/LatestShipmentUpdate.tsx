@@ -4,6 +4,7 @@ import {
   Activity, Copy, Check, RefreshCw, Truck, ArrowRight
 } from "lucide-react";
 import { Shipment, MILESTONES } from "../types.js";
+import { getRealMilestoneHistory } from "../utils/thirdPartyCarrier.ts";
 
 interface LatestShipmentUpdateProps {
   shipment: Shipment | null;
@@ -153,9 +154,10 @@ export default function LatestShipmentUpdate({
 
   const confirmedLocation = getConfirmedLocation(shipment);
 
-  const hasHistory = shipment.milestoneHistory && shipment.milestoneHistory.length > 0;
+  const realHistory = getRealMilestoneHistory(shipment.milestoneHistory || []);
+  const hasHistory = realHistory.length > 0;
   const latestHistoryEntry = hasHistory 
-    ? shipment.milestoneHistory[shipment.milestoneHistory.length - 1] 
+    ? realHistory[realHistory.length - 1] 
     : null;
 
   const latestEventName = latestHistoryEntry?.milestoneName 

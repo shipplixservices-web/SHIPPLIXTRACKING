@@ -1,11 +1,19 @@
 import React, { useState, useEffect } from "react";
 import { 
   Shield, Key, LayoutDashboard, Plus, Eye, Edit2, Trash2, Pause, Play, Download, Search, 
-  MapPin, Scale, Package, Calendar, RefreshCw, Send, AlertCircle, CheckCircle2, Sliders, Database, Save, LogOut
+  MapPin, Scale, Package, Calendar, RefreshCw, Send, AlertCircle, CheckCircle2, Sliders, Database, Save, LogOut, Truck
 } from "lucide-react";
-import { Shipment, MILESTONES, DashboardStats } from "../types.js";
+import { Shipment, MILESTONES, DashboardStats, LOCAL_DISTRIBUTION_MILESTONE_INDEX, ThirdPartyCarrierName, ThirdPartyTrackingInfo } from "../types.js";
 import ShipplixLogo from "./ShipplixLogo.tsx";
 import { supabase, mapDbShipmentToShipment } from "../supabaseClient.js";
+import {
+  CARRIER_OPTIONS,
+  getDisplayCarrierName,
+  getThirdPartyTracking,
+  removeThirdPartyTrackingFromHistory,
+  sanitizeHttpsUrl,
+  upsertThirdPartyTrackingInHistory,
+} from "../utils/thirdPartyCarrier.ts";
 
 interface AdminPanelProps {
   onTrackingRequest: (trackingNumber: string) => void;
@@ -257,6 +265,35 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
     customDescription: ""
   });
 
+  // Third-Party Domestic Carrier Handover state (linked to Local Distribution Processing)
+  const emptyThirdPartyForm = () => ({
+    carrierName: "FedEx" as ThirdPartyCarrierName,
+    customCarrierName: "",
+    trackingNumber: "",
+    handoverDate: new Date().toISOString().split("T")[0],
+    handoverNote: "",
+    trackingUrl: "",
+  });
+  const [thirdPartyForm, setThirdPartyForm] = useState(emptyThirdPartyForm);
+  const [confirmRemoveCarrier, setConfirmRemoveCarrier] = useState(false);
+
+  const syncThirdPartyFormFromShipment = (sh: Shipment | null) => {
+    const existing = sh ? getThirdPartyTracking(sh.milestoneHistory) : null;
+    if (existing) {
+      setThirdPartyForm({
+        carrierName: existing.carrierName,
+        customCarrierName: existing.customCarrierName || "",
+        trackingNumber: existing.trackingNumber,
+        handoverDate: existing.handoverDate || new Date().toISOString().split("T")[0],
+        handoverNote: existing.handoverNote || "",
+        trackingUrl: existing.trackingUrl || "",
+      });
+    } else {
+      setThirdPartyForm(emptyThirdPartyForm());
+    }
+    setConfirmRemoveCarrier(false);
+  };
+
   // Generate a random tracking number
   const handleGenerateTracking = () => {
     setNewShipment(prev => {
@@ -382,6 +419,7 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
           milestoneIndex: mappedShipments[0].currentMilestoneIndex,
           customDescription: MILESTONES[mappedShipments[0].currentMilestoneIndex].description
         });
+        syncThirdPartyFormFromShipment(mappedShipments[0]);
       }
 
       // Calculate stats directly in the frontend
@@ -661,11 +699,45 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
 
       const existingHistory = [...(selectedShipment.milestoneHistory || [])];
       const historyIndex = existingHistory.findIndex(h => h.milestoneIndex === parsedIndex);
+      const existingEntry = historyIndex !== -1 ? existingHistory[historyIndex] : undefined;
+
+      // Preserve or attach third-party carrier handover data on Local Distribution Processing (index 20)
+      let thirdPartyToKeep: ThirdPartyTrackingInfo | undefined = existingEntry?.thirdPartyTracking;
+      if (parsedIndex === LOCAL_DISTRIBUTION_MILESTONE_INDEX) {
+        const trimmedCarrierTracking = thirdPartyForm.trackingNumber.trim();
+        if (trimmedCarrierTracking) {
+          if (
+            thirdPartyForm.carrierName === "Other" &&
+            thirdPartyForm.trackingUrl.trim() &&
+            !sanitizeHttpsUrl(thirdPartyForm.trackingUrl)
+          ) {
+            showSystemMessage("error", "Custom tracking URL must start with https://");
+            return;
+          }
+          thirdPartyToKeep = {
+            carrierName: thirdPartyForm.carrierName,
+            trackingNumber: trimmedCarrierTracking,
+            handoverDate: thirdPartyForm.handoverDate || new Date().toISOString().split("T")[0],
+            updatedAt: timestamp,
+            ...(thirdPartyForm.carrierName === "Other" && thirdPartyForm.customCarrierName.trim()
+              ? { customCarrierName: thirdPartyForm.customCarrierName.trim() }
+              : {}),
+            ...(thirdPartyForm.handoverNote.trim()
+              ? { handoverNote: thirdPartyForm.handoverNote.trim() }
+              : {}),
+            ...(thirdPartyForm.carrierName === "Other" && sanitizeHttpsUrl(thirdPartyForm.trackingUrl)
+              ? { trackingUrl: sanitizeHttpsUrl(thirdPartyForm.trackingUrl)! }
+              : {}),
+          };
+        }
+      }
+
       const newHistoryEntry = {
         milestoneIndex: parsedIndex,
         milestoneName,
         description,
-        timestamp
+        timestamp,
+        ...(thirdPartyToKeep ? { thirdPartyTracking: thirdPartyToKeep } : {}),
       };
 
       if (historyIndex !== -1) {
@@ -725,10 +797,111 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
 
         showSystemMessage("success", `Transit stage advanced for ${selectedShipment.trackingNumber}! Notifications simulated successfully.`);
         setSelectedShipment(mapped);
+        syncThirdPartyFormFromShipment(mapped);
         fetchDashboardData();
       }
     } catch (err) {
       showSystemMessage("error", "Network error during stage advancement.");
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  // Save or update third-party carrier handover info WITHOUT changing the Shipplix milestone status
+  const handleSaveThirdPartyTracking = async () => {
+    if (!selectedShipment) return;
+    const trimmedTracking = thirdPartyForm.trackingNumber.trim();
+    if (!trimmedTracking) {
+      showSystemMessage("error", "Please enter the third-party carrier tracking number.");
+      return;
+    }
+    if (!thirdPartyForm.handoverDate.trim()) {
+      showSystemMessage("error", "Please select the handover date.");
+      return;
+    }
+    if (
+      thirdPartyForm.carrierName === "Other" &&
+      thirdPartyForm.trackingUrl.trim() &&
+      !sanitizeHttpsUrl(thirdPartyForm.trackingUrl)
+    ) {
+      showSystemMessage("error", "Custom tracking URL must start with https://");
+      return;
+    }
+
+    setActionLoading("carrier-save");
+    try {
+      const hadExisting = Boolean(getThirdPartyTracking(selectedShipment.milestoneHistory));
+      const updatedHistory = upsertThirdPartyTrackingInHistory(
+        selectedShipment.milestoneHistory,
+        {
+          carrierName: thirdPartyForm.carrierName,
+          customCarrierName: thirdPartyForm.customCarrierName,
+          trackingNumber: trimmedTracking,
+          handoverDate: thirdPartyForm.handoverDate,
+          handoverNote: thirdPartyForm.handoverNote,
+          trackingUrl: thirdPartyForm.trackingUrl,
+        }
+      );
+
+      const { data, error } = await supabase
+        .from("shipments")
+        .update({ milestone_history: updatedHistory })
+        .eq("tracking_number", selectedShipment.trackingNumber)
+        .select();
+
+      if (error) {
+        showSystemMessage("error", error.message || "Failed to save carrier handover information.");
+        return;
+      }
+
+      if (data && data[0]) {
+        const mapped = mapDbShipmentToShipment(data[0]);
+        setSelectedShipment(mapped);
+        syncThirdPartyFormFromShipment(mapped);
+        showSystemMessage(
+          "success",
+          hadExisting
+            ? `Carrier handover info updated for ${selectedShipment.trackingNumber}.`
+            : `Carrier handover info saved for ${selectedShipment.trackingNumber}.`
+        );
+        fetchDashboardData();
+      }
+    } catch {
+      showSystemMessage("error", "Network error saving carrier handover information.");
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  // Remove third-party carrier handover info WITHOUT changing the Shipplix milestone status
+  const handleRemoveThirdPartyTracking = async () => {
+    if (!selectedShipment) return;
+    setActionLoading("carrier-remove");
+    try {
+      const updatedHistory = removeThirdPartyTrackingFromHistory(
+        selectedShipment.milestoneHistory
+      );
+
+      const { data, error } = await supabase
+        .from("shipments")
+        .update({ milestone_history: updatedHistory })
+        .eq("tracking_number", selectedShipment.trackingNumber)
+        .select();
+
+      if (error) {
+        showSystemMessage("error", error.message || "Failed to remove carrier handover information.");
+        return;
+      }
+
+      if (data && data[0]) {
+        const mapped = mapDbShipmentToShipment(data[0]);
+        setSelectedShipment(mapped);
+        syncThirdPartyFormFromShipment(mapped);
+        showSystemMessage("success", `Carrier handover info removed from ${selectedShipment.trackingNumber}.`);
+        fetchDashboardData();
+      }
+    } catch {
+      showSystemMessage("error", "Network error removing carrier handover information.");
     } finally {
       setActionLoading(null);
     }
@@ -857,12 +1030,14 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
   };
 
   // Set the shipment for milestone updating console
-  const selectForMilestoneUpdate = (sh: Shipment) => {
+  const selectForMilestoneUpdate = (sh: Shipment, initialIndex?: number) => {
+    const targetIdx = typeof initialIndex === "number" ? initialIndex : sh.currentMilestoneIndex;
     setSelectedShipment(sh);
     setMilestoneUpdate({
-      milestoneIndex: sh.currentMilestoneIndex,
-      customDescription: MILESTONES[sh.currentMilestoneIndex].description
+      milestoneIndex: targetIdx,
+      customDescription: MILESTONES[targetIdx].description
     });
+    syncThirdPartyFormFromShipment(sh);
     setActiveTab("update");
   };
 
@@ -1272,6 +1447,21 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
                             }`}>
                               {s.isPaused ? "On Hold" : MILESTONES[s.currentMilestoneIndex].name}
                             </span>
+                            {(() => {
+                              const tp = getThirdPartyTracking(s.milestoneHistory);
+                              if (!tp) return null;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => selectForMilestoneUpdate(s, LOCAL_DISTRIBUTION_MILESTONE_INDEX)}
+                                  title="Edit third-party carrier handover"
+                                  className="mt-1 flex items-center space-x-1 text-[10px] font-mono font-bold text-[#032B73] bg-[#FFD700]/25 hover:bg-[#FFD700]/45 border border-[#FFD700] px-2 py-0.5 rounded w-fit transition-colors"
+                                >
+                                  <Truck className="h-3 w-3 shrink-0" />
+                                  <span>{getDisplayCarrierName(tp)}: {tp.trackingNumber}</span>
+                                </button>
+                              );
+                            })()}
                           </td>
 
                           {/* Actions */}
@@ -1839,6 +2029,264 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
                     required
                   />
                 </div>
+
+                {/* Quick banner when viewing a different stage on a shipment with saved carrier handover info */}
+                {milestoneUpdate.milestoneIndex !== LOCAL_DISTRIBUTION_MILESTONE_INDEX && (() => {
+                  const savedCarrier = getThirdPartyTracking(selectedShipment.milestoneHistory);
+                  if (!savedCarrier) return null;
+                  return (
+                    <div className="bg-[#FFD700]/15 border border-[#FFD700] rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                      <div className="flex items-start space-x-2 text-xs text-[#032B73]">
+                        <Truck className="h-4 w-4 shrink-0 mt-0.5" />
+                        <div>
+                          <span className="font-black uppercase tracking-wide block">
+                            Third-Party Carrier Linked
+                          </span>
+                          <span className="font-mono text-[11px] text-gray-700">
+                            {getDisplayCarrierName(savedCarrier)} • {savedCarrier.trackingNumber}
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        id="btn-jump-carrier-handover"
+                        type="button"
+                        onClick={() => {
+                          setMilestoneUpdate({
+                            milestoneIndex: LOCAL_DISTRIBUTION_MILESTONE_INDEX,
+                            customDescription: MILESTONES[LOCAL_DISTRIBUTION_MILESTONE_INDEX].description
+                          });
+                          syncThirdPartyFormFromShipment(selectedShipment);
+                        }}
+                        className="bg-[#032B73] hover:bg-blue-900 text-[#FFD700] text-[11px] font-bold px-3 py-1.5 rounded-lg shrink-0 transition-colors"
+                      >
+                        Edit / Remove Handover
+                      </button>
+                    </div>
+                  );
+                })()}
+
+                {/* Third-Party Domestic Carrier Handover Section (Local Distribution Processing) */}
+                {milestoneUpdate.milestoneIndex === LOCAL_DISTRIBUTION_MILESTONE_INDEX && (() => {
+                  const savedCarrier = getThirdPartyTracking(selectedShipment.milestoneHistory);
+                  return (
+                    <div
+                      id="admin-third-party-carrier-section"
+                      className="rounded-xl border-2 border-[#FFD700] bg-slate-50 p-4 sm:p-5 space-y-4 shadow-sm"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-gray-200 pb-3">
+                        <div className="flex items-center space-x-2">
+                          <div className="h-7 w-7 rounded-lg bg-[#032B73] text-[#FFD700] flex items-center justify-center shrink-0">
+                            <Truck className="h-4 w-4" />
+                          </div>
+                          <div>
+                            <h4 className="text-xs font-black uppercase tracking-wider text-[#032B73]">
+                              Third-Party Carrier Handover (Domestic Delivery)
+                            </h4>
+                            <p className="text-[11px] text-gray-500">
+                              Linked directly to <span className="font-mono font-bold text-[#032B73]">{selectedShipment.trackingNumber}</span>. Does not change the Shipplix milestone status automatically.
+                            </p>
+                          </div>
+                        </div>
+
+                        {savedCarrier && (
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 uppercase tracking-wider w-fit">
+                            Saved: {getDisplayCarrierName(savedCarrier)}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="carrier-name-select"
+                            className="text-[10px] font-mono font-bold text-gray-600 uppercase block"
+                          >
+                            Carrier Name
+                          </label>
+                          <select
+                            id="carrier-name-select"
+                            value={thirdPartyForm.carrierName}
+                            onChange={(e) => setThirdPartyForm({
+                              ...thirdPartyForm,
+                              carrierName: e.target.value as ThirdPartyCarrierName
+                            })}
+                            className="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-xs sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#032B73]"
+                          >
+                            {CARRIER_OPTIONS.map((carrier) => (
+                              <option key={carrier} value={carrier}>
+                                {carrier}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="carrier-handover-date"
+                            className="text-[10px] font-mono font-bold text-gray-600 uppercase block"
+                          >
+                            Handover Date
+                          </label>
+                          <input
+                            id="carrier-handover-date"
+                            type="date"
+                            value={thirdPartyForm.handoverDate}
+                            onChange={(e) => setThirdPartyForm({
+                              ...thirdPartyForm,
+                              handoverDate: e.target.value
+                            })}
+                            className="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-[#032B73]"
+                          />
+                        </div>
+
+                        <div className="space-y-1 sm:col-span-2">
+                          <label
+                            htmlFor="carrier-tracking-input"
+                            className="text-[10px] font-mono font-bold text-gray-600 uppercase block"
+                          >
+                            Third-Party Tracking Number
+                          </label>
+                          <input
+                            id="carrier-tracking-input"
+                            type="text"
+                            placeholder="Enter domestic carrier tracking number (e.g. 773491827364)"
+                            value={thirdPartyForm.trackingNumber}
+                            onChange={(e) => setThirdPartyForm({
+                              ...thirdPartyForm,
+                              trackingNumber: e.target.value
+                            })}
+                            className="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-xs sm:text-sm font-mono font-bold focus:outline-none focus:ring-2 focus:ring-[#032B73]"
+                          />
+                        </div>
+
+                        {thirdPartyForm.carrierName === "Other" && (
+                          <>
+                            <div className="space-y-1">
+                              <label
+                                htmlFor="carrier-custom-name"
+                                className="text-[10px] font-mono font-bold text-gray-600 uppercase block"
+                              >
+                                Custom Carrier Name (Optional)
+                              </label>
+                              <input
+                                id="carrier-custom-name"
+                                type="text"
+                                placeholder="e.g. OnTrac, LaserShip"
+                                value={thirdPartyForm.customCarrierName}
+                                onChange={(e) => setThirdPartyForm({
+                                  ...thirdPartyForm,
+                                  customCarrierName: e.target.value
+                                })}
+                                className="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-[#032B73]"
+                              />
+                            </div>
+
+                            <div className="space-y-1">
+                              <label
+                                htmlFor="carrier-custom-url"
+                                className="text-[10px] font-mono font-bold text-gray-600 uppercase block"
+                              >
+                                Tracking URL (Optional, https://)
+                              </label>
+                              <input
+                                id="carrier-custom-url"
+                                type="url"
+                                placeholder="https://carrier.example/track?id=..."
+                                value={thirdPartyForm.trackingUrl}
+                                onChange={(e) => setThirdPartyForm({
+                                  ...thirdPartyForm,
+                                  trackingUrl: e.target.value
+                                })}
+                                className="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-[#032B73]"
+                              />
+                            </div>
+                          </>
+                        )}
+
+                        <div className="space-y-1 sm:col-span-2">
+                          <label
+                            htmlFor="carrier-handover-note"
+                            className="text-[10px] font-mono font-bold text-gray-600 uppercase block"
+                          >
+                            Optional Handover Note
+                          </label>
+                          <textarea
+                            id="carrier-handover-note"
+                            rows={2}
+                            placeholder="Optional note about the domestic carrier transfer..."
+                            value={thirdPartyForm.handoverNote}
+                            onChange={(e) => setThirdPartyForm({
+                              ...thirdPartyForm,
+                              handoverNote: e.target.value
+                            })}
+                            className="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-[#032B73]"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-200">
+                        <div className="flex items-center space-x-2">
+                          {savedCarrier && !confirmRemoveCarrier && (
+                            <button
+                              id="btn-remove-carrier-trigger"
+                              type="button"
+                              disabled={actionLoading === "carrier-remove"}
+                              onClick={() => setConfirmRemoveCarrier(true)}
+                              className="inline-flex items-center space-x-1 text-red-600 hover:bg-red-50 border border-red-200 px-3 py-2 rounded-lg text-xs font-bold transition-colors"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Remove Tracking Info</span>
+                            </button>
+                          )}
+
+                          {savedCarrier && confirmRemoveCarrier && (
+                            <div className="flex items-center space-x-2">
+                              <span className="text-[11px] font-semibold text-red-700">
+                                Hide from customer?
+                              </span>
+                              <button
+                                id="btn-remove-carrier-confirm"
+                                type="button"
+                                disabled={actionLoading === "carrier-remove"}
+                                onClick={handleRemoveThirdPartyTracking}
+                                className="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center space-x-1"
+                              >
+                                {actionLoading === "carrier-remove" ? (
+                                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <span>Confirm Remove</span>
+                                )}
+                              </button>
+                              <button
+                                id="btn-remove-carrier-cancel"
+                                type="button"
+                                onClick={() => setConfirmRemoveCarrier(false)}
+                                className="bg-gray-200 hover:bg-gray-300 text-gray-700 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        <button
+                          id="btn-save-carrier-handover"
+                          type="button"
+                          disabled={actionLoading === "carrier-save"}
+                          onClick={handleSaveThirdPartyTracking}
+                          className="inline-flex items-center space-x-1.5 bg-[#FFD700] hover:bg-yellow-400 text-[#032B73] px-4 py-2 rounded-lg text-xs font-black shadow-sm transition-colors"
+                        >
+                          {actionLoading === "carrier-save" ? (
+                            <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Save className="h-3.5 w-3.5" />
+                          )}
+                          <span>{savedCarrier ? "Update Carrier Info" : "Save Carrier Info"}</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="flex justify-end space-x-3 pt-4 border-t border-gray-100">

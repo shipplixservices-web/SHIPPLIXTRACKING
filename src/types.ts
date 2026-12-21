@@ -1,8 +1,24 @@
+export type ThirdPartyCarrierName = 'FedEx' | 'UPS' | 'USPS' | 'DHL' | 'Other';
+
+export interface ThirdPartyTrackingInfo {
+  carrierName: ThirdPartyCarrierName;
+  customCarrierName?: string;
+  trackingNumber: string;
+  handoverDate: string; // YYYY-MM-DD
+  handoverNote?: string;
+  trackingUrl?: string; // Optional official https:// URL when carrierName === 'Other'
+  updatedAt?: string; // ISO timestamp
+}
+
+export const LOCAL_DISTRIBUTION_MILESTONE_INDEX = 20;
+
 export interface MilestoneHistoryEntry {
-  milestoneIndex: number; // 0 to 16
+  milestoneIndex: number; // 0 to 45
   milestoneName: string;
   description: string;
   timestamp: string; // ISO string
+  thirdPartyTracking?: ThirdPartyTrackingInfo;
+  handoverOnly?: boolean; // true only if carrier info was saved before milestone 20 was reached
 }
 
 export interface NotificationEntry {
