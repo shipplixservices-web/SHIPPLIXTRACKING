@@ -21,13 +21,22 @@ export interface MilestoneHistoryEntry {
   handoverOnly?: boolean; // true only if carrier info was saved before milestone 20 was reached
 }
 
+export interface PackageDimensionsInfo {
+  lengthIn?: number;
+  widthIn?: number;
+  heightIn?: number;
+  actualWeightLbs?: number;
+  updatedAt?: string; // ISO timestamp
+}
+
 export interface NotificationEntry {
   id: string;
   timestamp: string; // ISO string
-  type: 'email' | 'whatsapp';
+  type: 'email' | 'whatsapp' | 'package_dimensions';
   recipient: string;
   milestoneName: string;
   status: 'sent' | 'pending' | 'failed';
+  packageDimensions?: PackageDimensionsInfo;
 }
 
 export interface Shipment {
