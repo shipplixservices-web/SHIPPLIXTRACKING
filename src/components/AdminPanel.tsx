@@ -11,7 +11,7 @@ import {
   INTERNATIONAL_DEPARTURE_MILESTONE_INDEX,
   ThirdPartyCarrierName,
   ThirdPartyTrackingInfo,
-  PackageDimensionsInfo,
+  ShipmentPackageItem,
   InternationalFlightInfo,
 } from "../types.js";
 import ShipplixLogo from "./ShipplixLogo.tsx";
@@ -27,14 +27,18 @@ import {
   upsertThirdPartyTrackingInHistory,
 } from "../utils/thirdPartyCarrier.ts";
 import {
-  EMPTY_PACKAGE_DIMENSIONS_FORM,
   PackageDimensionsFormState,
-  formatPackageDimensionsSummary,
-  getPackageDimensions,
-  packageDimensionsToForm,
+  US_DIM_DIVISOR,
+  calculateDimWeightFromForm,
+  calculateDraftFormsSummary,
+  createEmptyPackageForm,
+  formatMeasurement,
+  formatShipmentPackagesSummaryBadge,
+  getShipmentPackages,
+  packagesToFormList,
   removePackageDimensionsFromNotifications,
-  upsertPackageDimensionsInNotifications,
-  validatePackageDimensionsForm,
+  upsertShipmentPackagesInNotifications,
+  validatePackageFormList,
 } from "../utils/packageDimensions.ts";
 import {
   formatFlightDate,
@@ -296,22 +300,23 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
 
   // Edit Shipment state (when editing core fields)
   const [editingShipment, setEditingShipment] = useState<Shipment | null>(null);
-  const [editPkgForm, setEditPkgForm] = useState<PackageDimensionsFormState>(() => ({
-    ...EMPTY_PACKAGE_DIMENSIONS_FORM,
-  }));
+  const [editPkgForms, setEditPkgForms] = useState<PackageDimensionsFormState[]>(() => [
+    createEmptyPackageForm(),
+  ]);
   const [editPkgError, setEditPkgError] = useState<string | null>(null);
   const [editPkgCleared, setEditPkgCleared] = useState(false);
 
   const openEditShipment = (sh: Shipment) => {
     setEditingShipment(sh);
-    setEditPkgForm(packageDimensionsToForm(getPackageDimensions(sh.notifications)));
+    const saved = getShipmentPackages(sh.notifications);
+    setEditPkgForms(saved.length > 0 ? packagesToFormList(saved) : [createEmptyPackageForm()]);
     setEditPkgError(null);
     setEditPkgCleared(false);
   };
 
   const closeEditShipment = () => {
     setEditingShipment(null);
-    setEditPkgForm({ ...EMPTY_PACKAGE_DIMENSIONS_FORM });
+    setEditPkgForms([createEmptyPackageForm()]);
     setEditPkgError(null);
     setEditPkgCleared(false);
   };
@@ -696,23 +701,25 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
     e.preventDefault();
     if (!editingShipment) return;
 
-    const pkgValidation = validatePackageDimensionsForm(editPkgForm);
+    const pkgValidation = validatePackageFormList(editPkgForms);
     if (!pkgValidation.valid) {
-      const msg = pkgValidation.error || "Please enter valid positive numbers for package dimensions and weight.";
+      const msg =
+        pkgValidation.error ||
+        "Please enter valid positive numbers for package dimensions and gross weight.";
       setEditPkgError(msg);
       showSystemMessage("error", msg);
       return;
     }
     setEditPkgError(null);
 
-    const existingPkg = getPackageDimensions(editingShipment.notifications);
+    const existingPackages = getShipmentPackages(editingShipment.notifications);
     let updatedNotifications = editingShipment.notifications || [];
-    if (!pkgValidation.isEmpty && pkgValidation.data) {
-      updatedNotifications = upsertPackageDimensionsInNotifications(
+    if (!pkgValidation.isEmpty && pkgValidation.packages.length > 0) {
+      updatedNotifications = upsertShipmentPackagesInNotifications(
         editingShipment.notifications,
-        pkgValidation.data
+        pkgValidation.packages
       );
-    } else if (pkgValidation.isEmpty && (editPkgCleared || Boolean(existingPkg))) {
+    } else if (pkgValidation.isEmpty && (editPkgCleared || existingPackages.length > 0)) {
       updatedNotifications = removePackageDimensionsFromNotifications(
         editingShipment.notifications
       );
@@ -902,16 +909,16 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
     }
   };
 
-  // Save or update internal admin-only package dimensions & actual weight (lbs)
+  // Save or update internal admin-only package / carton details (supports multiple boxes under one AWB)
   // WITHOUT modifying original shipment weight (KG), milestones, or public tracking data
-  const handleSavePackageDimensions = async (info: PackageDimensionsInfo): Promise<boolean> => {
+  const handleSavePackages = async (packages: ShipmentPackageItem[]): Promise<boolean> => {
     if (!selectedShipment) return false;
     setActionLoading("pkg-save");
     try {
-      const hadExisting = Boolean(getPackageDimensions(selectedShipment.notifications));
-      const updatedNotifications = upsertPackageDimensionsInNotifications(
+      const hadExisting = getShipmentPackages(selectedShipment.notifications).length > 0;
+      const updatedNotifications = upsertShipmentPackagesInNotifications(
         selectedShipment.notifications,
-        info
+        packages
       );
 
       const { data, error } = await supabase
@@ -931,8 +938,8 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
         showSystemMessage(
           "success",
           hadExisting
-            ? `Package dimensions & weight updated for ${selectedShipment.trackingNumber}.`
-            : `Package dimensions & weight saved for ${selectedShipment.trackingNumber}.`
+            ? `Saved ${packages.length} ${packages.length === 1 ? "package" : "packages"} for ${selectedShipment.trackingNumber}.`
+            : `Added ${packages.length} ${packages.length === 1 ? "package" : "packages"} to ${selectedShipment.trackingNumber}.`
         );
         fetchDashboardData();
         return true;
@@ -1766,17 +1773,17 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
                               {s.serviceType}
                             </span>
                             {(() => {
-                              const pkg = getPackageDimensions(s.notifications);
-                              if (!pkg) return null;
+                              const pkgs = getShipmentPackages(s.notifications);
+                              if (pkgs.length === 0) return null;
                               return (
                                 <button
                                   type="button"
                                   onClick={() => openEditShipment(s)}
-                                  title="Edit internal box dimensions & weight (admin only)"
+                                  title="Edit internal package / carton details (admin only)"
                                   className="mt-1 flex items-center space-x-1 text-[9px] font-mono font-bold text-[#032B73] bg-blue-50 hover:bg-blue-100 border border-[#032B73]/20 px-1.5 py-0.5 rounded w-fit transition-colors"
                                 >
                                   <Ruler className="h-2.5 w-2.5 shrink-0" />
-                                  <span>{formatPackageDimensionsSummary(pkg)}</span>
+                                  <span>{formatShipmentPackagesSummaryBadge(pkgs)}</span>
                                 </button>
                               );
                             })()}
@@ -2036,134 +2043,231 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
                     />
                   </div>
 
-                  {/* Admin-Only Package Dimensions & Weight Section */}
-                  <div className="rounded-xl border border-gray-200 bg-slate-50 p-4 space-y-3 mt-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-2">
-                      <div className="flex items-center space-x-2">
-                        <Ruler className="h-4 w-4 text-[#032B73]" />
-                        <span className="text-xs font-black uppercase tracking-wider text-[#032B73]">
-                          PACKAGE DIMENSIONS &amp; WEIGHT
-                        </span>
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-bold bg-[#032B73]/10 text-[#032B73] border border-[#032B73]/20 uppercase tracking-wider">
-                          Admin Only
-                        </span>
-                      </div>
-                      {(getPackageDimensions(editingShipment.notifications) ||
-                        editPkgForm.lengthIn ||
-                        editPkgForm.widthIn ||
-                        editPkgForm.heightIn ||
-                        editPkgForm.actualWeightLbs) && (
+                  {/* Admin-Only Multi-Package / Carton Details Section */}
+                  {(() => {
+                    const modalSummary = calculateDraftFormsSummary(editPkgForms);
+                    const hasAnyInput =
+                      getShipmentPackages(editingShipment.notifications).length > 0 ||
+                      editPkgForms.some(
+                        (f) => f.lengthIn || f.widthIn || f.heightIn || f.actualWeightLbs
+                      );
+
+                    return (
+                      <div className="rounded-xl border border-gray-200 bg-slate-50 p-4 space-y-3 mt-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-2">
+                          <div className="flex items-center space-x-2">
+                            <Ruler className="h-4 w-4 text-[#032B73]" />
+                            <span className="text-xs font-black uppercase tracking-wider text-[#032B73]">
+                              PACKAGE / CARTON DETAILS
+                            </span>
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-bold bg-[#032B73]/10 text-[#032B73] border border-[#032B73]/20 uppercase tracking-wider">
+                              Admin Only
+                            </span>
+                          </div>
+                          {hasAnyInput && (
+                            <button
+                              id="btn-clear-edit-pkg"
+                              type="button"
+                              onClick={() => {
+                                setEditPkgForms([createEmptyPackageForm()]);
+                                setEditPkgError(null);
+                                setEditPkgCleared(true);
+                              }}
+                              className="text-[10px] font-bold text-red-600 hover:underline"
+                            >
+                              Clear All Packages
+                            </button>
+                          )}
+                        </div>
+
+                        <p className="text-[10px] text-gray-500">
+                          Add one or more boxes under this same Shipplix AWB (hidden from customer tracking page). Does not overwrite original Weight (KG).
+                        </p>
+
+                        {editPkgError && (
+                          <div className="bg-red-50 border-l-4 border-red-500 rounded px-3 py-2 text-xs text-red-700 flex items-center space-x-1.5">
+                            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                            <span>{editPkgError}</span>
+                          </div>
+                        )}
+
+                        <div className="space-y-3">
+                          {editPkgForms.map((pkgForm, idx) => {
+                            const dimWt = calculateDimWeightFromForm(pkgForm);
+                            return (
+                              <div
+                                key={pkgForm.id || idx}
+                                className="bg-white rounded-lg border border-gray-200 p-3 space-y-2.5"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-1.5">
+                                  <span className="text-[11px] font-mono font-black uppercase text-[#032B73]">
+                                    Package {idx + 1}
+                                  </span>
+                                  <div className="flex items-center space-x-2">
+                                    {dimWt !== null && (
+                                      <span className="text-[9px] font-mono font-bold bg-slate-100 text-gray-600 border border-gray-200 px-2 py-0.5 rounded-full">
+                                        DIM (÷{US_DIM_DIVISOR}): {formatMeasurement(dimWt)} lbs
+                                      </span>
+                                    )}
+                                    {editPkgForms.length > 1 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditPkgError(null);
+                                          setEditPkgForms((prev) =>
+                                            prev.filter((_, i) => i !== idx)
+                                          );
+                                        }}
+                                        className="text-[10px] font-bold text-red-600 hover:bg-red-50 px-1.5 py-0.5 rounded border border-red-200"
+                                      >
+                                        Remove
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                                  <div className="space-y-1">
+                                    <label className="text-[9px] font-mono font-bold text-gray-500 uppercase block">
+                                      Length (in)
+                                    </label>
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      min="0.01"
+                                      placeholder="e.g. 24"
+                                      value={pkgForm.lengthIn}
+                                      onChange={(e) => {
+                                        setEditPkgError(null);
+                                        setEditPkgCleared(false);
+                                        const val = e.target.value;
+                                        setEditPkgForms((prev) =>
+                                          prev.map((row, i) =>
+                                            i === idx ? { ...row, lengthIn: val } : row
+                                          )
+                                        );
+                                      }}
+                                      className="w-full bg-white border border-gray-200 rounded-lg p-2 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#032B73]"
+                                    />
+                                  </div>
+                                  <div className="space-y-1">
+                                    <label className="text-[9px] font-mono font-bold text-gray-500 uppercase block">
+                                      Width (in)
+                                    </label>
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      min="0.01"
+                                      placeholder="e.g. 16"
+                                      value={pkgForm.widthIn}
+                                      onChange={(e) => {
+                                        setEditPkgError(null);
+                                        setEditPkgCleared(false);
+                                        const val = e.target.value;
+                                        setEditPkgForms((prev) =>
+                                          prev.map((row, i) =>
+                                            i === idx ? { ...row, widthIn: val } : row
+                                          )
+                                        );
+                                      }}
+                                      className="w-full bg-white border border-gray-200 rounded-lg p-2 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#032B73]"
+                                    />
+                                  </div>
+                                  <div className="space-y-1">
+                                    <label className="text-[9px] font-mono font-bold text-gray-500 uppercase block">
+                                      Height (in)
+                                    </label>
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      min="0.01"
+                                      placeholder="e.g. 15"
+                                      value={pkgForm.heightIn}
+                                      onChange={(e) => {
+                                        setEditPkgError(null);
+                                        setEditPkgCleared(false);
+                                        const val = e.target.value;
+                                        setEditPkgForms((prev) =>
+                                          prev.map((row, i) =>
+                                            i === idx ? { ...row, heightIn: val } : row
+                                          )
+                                        );
+                                      }}
+                                      className="w-full bg-white border border-gray-200 rounded-lg p-2 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#032B73]"
+                                    />
+                                  </div>
+                                  <div className="space-y-1">
+                                    <label className="text-[9px] font-mono font-bold text-[#032B73] uppercase block">
+                                      Gross Wt (lbs)
+                                    </label>
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      min="0.01"
+                                      placeholder="e.g. 21"
+                                      value={pkgForm.actualWeightLbs}
+                                      onChange={(e) => {
+                                        setEditPkgError(null);
+                                        setEditPkgCleared(false);
+                                        const val = e.target.value;
+                                        setEditPkgForms((prev) =>
+                                          prev.map((row, i) =>
+                                            i === idx
+                                              ? { ...row, actualWeightLbs: val }
+                                              : row
+                                          )
+                                        );
+                                      }}
+                                      className="w-full bg-white border border-gray-200 rounded-lg p-2 text-xs font-mono font-bold focus:outline-none focus:ring-2 focus:ring-[#032B73]"
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
                         <button
-                          id="btn-clear-edit-pkg"
+                          id="btn-modal-add-another-pkg"
                           type="button"
                           onClick={() => {
-                            setEditPkgForm({ ...EMPTY_PACKAGE_DIMENSIONS_FORM });
                             setEditPkgError(null);
-                            setEditPkgCleared(true);
+                            setEditPkgCleared(false);
+                            setEditPkgForms((prev) => [...prev, createEmptyPackageForm()]);
                           }}
-                          className="text-[10px] font-bold text-red-600 hover:underline"
+                          className="inline-flex items-center space-x-1.5 bg-white hover:bg-blue-50 text-[#032B73] border border-dashed border-[#032B73]/40 px-3 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wide"
                         >
-                          Clear Measurements
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>ADD ANOTHER PACKAGE</span>
                         </button>
-                      )}
-                    </div>
 
-                    <p className="text-[10px] text-gray-500">
-                      Optional USA box measurements (hidden from customer tracking page). Does not overwrite the original Weight (KG).
-                    </p>
-
-                    {editPkgError && (
-                      <div className="bg-red-50 border-l-4 border-red-500 rounded px-3 py-2 text-xs text-red-700 flex items-center space-x-1.5">
-                        <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                        <span>{editPkgError}</span>
+                        {modalSummary.totalPackages > 0 && (
+                          <div className="bg-white border border-[#032B73]/20 rounded-lg p-3 space-y-1.5 text-[11px] font-mono">
+                            <div className="flex flex-wrap justify-between gap-2">
+                              <span className="font-bold text-[#032B73]">
+                                Total Packages: {modalSummary.totalPackages}
+                              </span>
+                              <span className="font-black text-[#032B73]">
+                                Total Actual Gross Wt:{" "}
+                                {modalSummary.hasAnyActualWeight
+                                  ? `${formatMeasurement(modalSummary.totalActualWeightLbs)} lbs`
+                                  : "—"}
+                              </span>
+                              {modalSummary.totalDimWeightLbs !== null && (
+                                <span className="text-gray-500">
+                                  Combined DIM (÷{US_DIM_DIVISOR}):{" "}
+                                  {formatMeasurement(modalSummary.totalDimWeightLbs)} lbs
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[9px] font-sans text-gray-400">
+                              DIM weight is for reference only; final billable weight depends on carrier rating and rounding rules.
+                            </p>
+                          </div>
+                        )}
                       </div>
-                    )}
-
-                    <div className="space-y-2">
-                      <span className="text-[10px] font-mono font-bold text-gray-500 uppercase tracking-wider block">
-                        Box Dimensions (Inches)
-                      </span>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div className="space-y-1">
-                          <label htmlFor="edit-pkg-length" className="text-[10px] font-mono font-bold text-gray-500 uppercase block">
-                            Length (inches)
-                          </label>
-                          <input
-                            id="edit-pkg-length"
-                            type="number"
-                            step="any"
-                            min="0.01"
-                            placeholder="e.g. 24"
-                            value={editPkgForm.lengthIn}
-                            onChange={(e) => {
-                              setEditPkgError(null);
-                              setEditPkgCleared(false);
-                              setEditPkgForm({ ...editPkgForm, lengthIn: e.target.value });
-                            }}
-                            className="w-full bg-white border border-gray-200 rounded-lg p-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#032B73]"
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label htmlFor="edit-pkg-width" className="text-[10px] font-mono font-bold text-gray-500 uppercase block">
-                            Width (inches)
-                          </label>
-                          <input
-                            id="edit-pkg-width"
-                            type="number"
-                            step="any"
-                            min="0.01"
-                            placeholder="e.g. 16"
-                            value={editPkgForm.widthIn}
-                            onChange={(e) => {
-                              setEditPkgError(null);
-                              setEditPkgCleared(false);
-                              setEditPkgForm({ ...editPkgForm, widthIn: e.target.value });
-                            }}
-                            className="w-full bg-white border border-gray-200 rounded-lg p-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#032B73]"
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label htmlFor="edit-pkg-height" className="text-[10px] font-mono font-bold text-gray-500 uppercase block">
-                            Height (inches)
-                          </label>
-                          <input
-                            id="edit-pkg-height"
-                            type="number"
-                            step="any"
-                            min="0.01"
-                            placeholder="e.g. 15"
-                            value={editPkgForm.heightIn}
-                            onChange={(e) => {
-                              setEditPkgError(null);
-                              setEditPkgCleared(false);
-                              setEditPkgForm({ ...editPkgForm, heightIn: e.target.value });
-                            }}
-                            className="w-full bg-white border border-gray-200 rounded-lg p-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#032B73]"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="space-y-1 max-w-xs">
-                      <label htmlFor="edit-pkg-weight" className="text-[10px] font-mono font-bold text-gray-500 uppercase block">
-                        Actual Weight (lbs)
-                      </label>
-                      <input
-                        id="edit-pkg-weight"
-                        type="number"
-                        step="any"
-                        min="0.01"
-                        placeholder="e.g. 21"
-                        value={editPkgForm.actualWeightLbs}
-                        onChange={(e) => {
-                          setEditPkgError(null);
-                          setEditPkgCleared(false);
-                          setEditPkgForm({ ...editPkgForm, actualWeightLbs: e.target.value });
-                        }}
-                        className="w-full bg-white border border-gray-200 rounded-lg p-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#032B73]"
-                      />
-                    </div>
-                  </div>
+                    );
+                  })()}
 
                   <div className="flex justify-end space-x-2 pt-4 border-t border-gray-100">
                     <button
@@ -2881,15 +2985,15 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
             </div>
           )}
 
-          {/* Admin-Only Package Dimensions & Weight Management */}
+          {/* Admin-Only Multi-Package / Carton Details Management */}
           <div className="pt-6 border-t border-gray-100">
             <PackageDimensionsCard
               trackingNumber={selectedShipment.trackingNumber}
-              savedInfo={getPackageDimensions(selectedShipment.notifications)}
+              savedPackages={getShipmentPackages(selectedShipment.notifications)}
               saving={actionLoading === "pkg-save"}
               removing={actionLoading === "pkg-remove"}
-              onSave={handleSavePackageDimensions}
-              onRemove={handleRemovePackageDimensions}
+              onSavePackages={handleSavePackages}
+              onRemoveAll={handleRemovePackageDimensions}
             />
           </div>
         </div>

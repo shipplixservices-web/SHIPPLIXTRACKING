@@ -59,11 +59,24 @@ export interface MilestoneHistoryEntry {
   flightInfoOnly?: boolean; // true only if airline/MAWB info was saved before milestone 13 was reached
 }
 
+export interface ShipmentPackageItem {
+  id: string; // Stable unique identifier per carton under the AWB
+  packageNumber: number; // Sequential 1, 2, 3...
+  lengthIn?: number; // inches (> 0)
+  widthIn?: number; // inches (> 0)
+  heightIn?: number; // inches (> 0)
+  actualWeightLbs?: number; // actual gross weight in lbs (> 0)
+  updatedAt?: string; // ISO timestamp
+}
+
 export interface PackageDimensionsInfo {
+  // Legacy single-package fields (preserved for backward compatibility)
   lengthIn?: number;
   widthIn?: number;
   heightIn?: number;
   actualWeightLbs?: number;
+  // Multi-package array under one Shipplix AWB
+  packages?: ShipmentPackageItem[];
   updatedAt?: string; // ISO timestamp
 }
 
