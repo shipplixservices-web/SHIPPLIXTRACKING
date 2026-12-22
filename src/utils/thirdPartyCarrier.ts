@@ -15,13 +15,16 @@ export const CARRIER_OPTIONS: ThirdPartyCarrierName[] = [
 ];
 
 /**
- * Returns only real milestone history entries (excluding handover-only records
- * saved before Local Distribution Processing was officially reached).
+ * Returns only real milestone history entries (excluding pre-milestone placeholder
+ * records saved before Local Distribution Processing or International Departure
+ * were officially reached).
  */
 export function getRealMilestoneHistory(
   milestoneHistory: MilestoneHistoryEntry[] = []
 ): MilestoneHistoryEntry[] {
-  return milestoneHistory.filter((entry) => !entry.handoverOnly);
+  return milestoneHistory.filter(
+    (entry) => !entry.handoverOnly && !entry.flightInfoOnly
+  );
 }
 
 /**

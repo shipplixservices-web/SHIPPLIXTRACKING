@@ -1,11 +1,22 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { 
   Shield, Key, LayoutDashboard, Plus, Eye, Edit2, Trash2, Pause, Play, Download, Search, 
-  MapPin, Scale, Package, Calendar, RefreshCw, Send, AlertCircle, CheckCircle2, Sliders, Database, Save, LogOut, Truck, Ruler
+  MapPin, Scale, Package, Calendar, RefreshCw, Send, AlertCircle, CheckCircle2, Sliders, Database, Save, LogOut, Truck, Ruler, Plane, Users, ExternalLink
 } from "lucide-react";
-import { Shipment, MILESTONES, DashboardStats, LOCAL_DISTRIBUTION_MILESTONE_INDEX, ThirdPartyCarrierName, ThirdPartyTrackingInfo, PackageDimensionsInfo } from "../types.js";
+import {
+  Shipment,
+  MILESTONES,
+  DashboardStats,
+  LOCAL_DISTRIBUTION_MILESTONE_INDEX,
+  INTERNATIONAL_DEPARTURE_MILESTONE_INDEX,
+  ThirdPartyCarrierName,
+  ThirdPartyTrackingInfo,
+  PackageDimensionsInfo,
+  InternationalFlightInfo,
+} from "../types.js";
 import ShipplixLogo from "./ShipplixLogo.tsx";
 import PackageDimensionsCard from "./PackageDimensionsCard.tsx";
+import InternationalFlightCard, { SaveInternationalFlightOptions } from "./InternationalFlightCard.tsx";
 import { supabase, mapDbShipmentToShipment } from "../supabaseClient.js";
 import {
   CARRIER_OPTIONS,
@@ -25,6 +36,16 @@ import {
   upsertPackageDimensionsInNotifications,
   validatePackageDimensionsForm,
 } from "../utils/packageDimensions.ts";
+import {
+  formatFlightDate,
+  getAirlineTrackingUrl,
+  getConsolidatedMawbGroups,
+  getDisplayAirlineName,
+  getInternationalFlightInfo,
+  isFlightInfoPreDepartureOnly,
+  removeInternationalFlightFromHistory,
+  upsertInternationalFlightInHistory,
+} from "../utils/internationalFlight.ts";
 
 interface AdminPanelProps {
   onTrackingRequest: (trackingNumber: string) => void;
@@ -238,7 +259,13 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
   const [systemMessage, setSystemMessage] = useState<{ type: 'success' | 'error', text: string } | null>(null);
 
   // Navigation state inside Admin
-  const [activeTab, setActiveTab] = useState<"fleet" | "add" | "update" | "backups">("fleet");
+  const [activeTab, setActiveTab] = useState<"fleet" | "add" | "update" | "mawb" | "backups">("fleet");
+
+  // Deduplicated consolidated MAWB cargo records derived from active shipments
+  const consolidatedMawbGroups = useMemo(
+    () => getConsolidatedMawbGroups(shipments),
+    [shipments]
+  );
 
   // Selection states
   const [selectedShipment, setSelectedShipment] = useState<Shipment | null>(null);
@@ -786,12 +813,26 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
         }
       }
 
+      // Preserve & confirm international flight info when dispatching International Departure (index 13)
+      let flightInfoToKeep: InternationalFlightInfo | undefined = existingEntry?.internationalFlight;
+      if (parsedIndex === INTERNATIONAL_DEPARTURE_MILESTONE_INDEX && flightInfoToKeep) {
+        flightInfoToKeep = {
+          ...flightInfoToKeep,
+          departureConfirmed: true,
+          actualDepartureDate:
+            flightInfoToKeep.actualDepartureDate?.trim() ||
+            new Date().toISOString().split("T")[0],
+          updatedAt: timestamp,
+        };
+      }
+
       const newHistoryEntry = {
         milestoneIndex: parsedIndex,
         milestoneName,
         description,
         timestamp,
         ...(thirdPartyToKeep ? { thirdPartyTracking: thirdPartyToKeep } : {}),
+        ...(flightInfoToKeep ? { internationalFlight: flightInfoToKeep } : {}),
       };
 
       if (historyIndex !== -1) {
@@ -935,6 +976,149 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
       return false;
     } catch {
       showSystemMessage("error", "Network error removing package measurements.");
+      return false;
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  // Save or update international airline & MAWB details (optionally across multiple consolidated AWBs)
+  // WITHOUT automatically changing any Shipplix milestone status
+  const handleSaveInternationalFlight = async (
+    info: InternationalFlightInfo,
+    options: SaveInternationalFlightOptions
+  ): Promise<boolean> => {
+    if (!selectedShipment) return false;
+    setActionLoading("flight-save");
+    try {
+      const uniqueTargets = Array.from(
+        new Set([selectedShipment.trackingNumber, ...options.targetTrackingNumbers])
+      );
+
+      let latestSelectedMapped: Shipment | null = null;
+      let successCount = 0;
+      const failedTargets: string[] = [];
+
+      for (const trackingNumber of uniqueTargets) {
+        const targetShipment =
+          trackingNumber === selectedShipment.trackingNumber
+            ? selectedShipment
+            : shipments.find((s) => s.trackingNumber === trackingNumber);
+        if (!targetShipment) continue;
+
+        const updatedHistory = upsertInternationalFlightInHistory(
+          targetShipment.milestoneHistory,
+          info,
+          targetShipment.currentMilestoneIndex
+        );
+
+        const { data, error } = await supabase
+          .from("shipments")
+          .update({ milestone_history: updatedHistory })
+          .eq("tracking_number", targetShipment.trackingNumber)
+          .select();
+
+        if (error || !data || !data[0]) {
+          failedTargets.push(targetShipment.trackingNumber);
+          continue;
+        }
+
+        successCount += 1;
+        if (targetShipment.trackingNumber === selectedShipment.trackingNumber) {
+          latestSelectedMapped = mapDbShipmentToShipment(data[0]);
+        }
+      }
+
+      if (latestSelectedMapped) {
+        setSelectedShipment(latestSelectedMapped);
+      }
+
+      if (successCount > 0) {
+        fetchDashboardData();
+      }
+
+      if (failedTargets.length > 0) {
+        showSystemMessage(
+          "error",
+          `Saved on ${successCount} AWB(s), failed on: ${failedTargets.join(", ")}.`
+        );
+        return successCount > 0;
+      }
+
+      showSystemMessage(
+        "success",
+        successCount > 1
+          ? `Airline & MAWB (${info.mawbNumber}) saved and linked across ${successCount} consolidated Shipplix AWBs.`
+          : `Airline & MAWB details saved for ${selectedShipment.trackingNumber}.`
+      );
+      return true;
+    } catch {
+      showSystemMessage("error", "Network error saving international airline details.");
+      return false;
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  // Remove international airline & MAWB details from active shipment (or all linked AWBs if chosen)
+  const handleRemoveInternationalFlight = async (
+    removeFromAllLinked: boolean,
+    linkedTrackingNumbers: string[]
+  ): Promise<boolean> => {
+    if (!selectedShipment) return false;
+    setActionLoading("flight-remove");
+    try {
+      const targets = removeFromAllLinked
+        ? Array.from(new Set([selectedShipment.trackingNumber, ...linkedTrackingNumbers]))
+        : [selectedShipment.trackingNumber];
+
+      let latestSelectedMapped: Shipment | null = null;
+      let removedCount = 0;
+
+      for (const trackingNumber of targets) {
+        const targetShipment =
+          trackingNumber === selectedShipment.trackingNumber
+            ? selectedShipment
+            : shipments.find((s) => s.trackingNumber === trackingNumber);
+        if (!targetShipment) continue;
+
+        const updatedHistory = removeInternationalFlightFromHistory(
+          targetShipment.milestoneHistory
+        );
+
+        const { data, error } = await supabase
+          .from("shipments")
+          .update({ milestone_history: updatedHistory })
+          .eq("tracking_number", targetShipment.trackingNumber)
+          .select();
+
+        if (!error && data && data[0]) {
+          removedCount += 1;
+          if (targetShipment.trackingNumber === selectedShipment.trackingNumber) {
+            latestSelectedMapped = mapDbShipmentToShipment(data[0]);
+          }
+        }
+      }
+
+      if (latestSelectedMapped) {
+        setSelectedShipment(latestSelectedMapped);
+      }
+
+      if (removedCount > 0) {
+        fetchDashboardData();
+        showSystemMessage(
+          "success",
+          removedCount > 1
+            ? `Airline & MAWB info removed from ${removedCount} linked shipments.`
+            : `Airline & MAWB info removed from ${selectedShipment.trackingNumber}.`
+        );
+        return true;
+      }
+
+      showSystemMessage("error", "Failed to remove airline information.");
+      return false;
+    } catch {
+      showSystemMessage("error", "Network error removing airline details.");
       return false;
     } finally {
       setActionLoading(null);
@@ -1427,6 +1611,19 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
         </button>
 
         <button
+          id="tab-mawb"
+          onClick={() => setActiveTab("mawb")}
+          className={`flex items-center space-x-2 py-3 px-5 border-b-2 font-bold text-xs sm:text-sm tracking-wide shrink-0 transition-all ${
+            activeTab === "mawb"
+              ? "border-[#032B73] text-[#032B73]"
+              : "border-transparent text-gray-500 hover:text-gray-800"
+          }`}
+        >
+          <Plane className="h-4.5 w-4.5" />
+          <span>Consolidated MAWBs ({consolidatedMawbGroups.length})</span>
+        </button>
+
+        <button
           id="tab-backups"
           onClick={() => setActiveTab("backups")}
           className={`flex items-center space-x-2 py-3 px-5 border-b-2 font-bold text-xs sm:text-sm tracking-wide shrink-0 transition-all ${
@@ -1596,6 +1793,28 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
                             }`}>
                               {s.isPaused ? "On Hold" : MILESTONES[s.currentMilestoneIndex].name}
                             </span>
+                            {(() => {
+                              const flight = getInternationalFlightInfo(s.milestoneHistory);
+                              if (!flight) return null;
+                              const isPre =
+                                s.currentMilestoneIndex < INTERNATIONAL_DEPARTURE_MILESTONE_INDEX ||
+                                !flight.departureConfirmed ||
+                                isFlightInfoPreDepartureOnly(s.milestoneHistory);
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => selectForMilestoneUpdate(s, INTERNATIONAL_DEPARTURE_MILESTONE_INDEX)}
+                                  title="Edit international airline & MAWB details"
+                                  className="mt-1 flex items-center space-x-1 text-[10px] font-mono font-bold text-white bg-[#032B73] hover:bg-blue-900 border border-[#032B73] px-2 py-0.5 rounded w-fit transition-colors"
+                                >
+                                  <Plane className="h-3 w-3 text-[#FFD700] shrink-0" />
+                                  <span>
+                                    {getDisplayAirlineName(flight)} • {flight.mawbNumber}
+                                    {isPre ? " (Pre-Dep)" : ""}
+                                  </span>
+                                </button>
+                              );
+                            })()}
                             {(() => {
                               const tp = getThirdPartyTracking(s.milestoneHistory);
                               if (!tp) return null;
@@ -2308,6 +2527,56 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
                   />
                 </div>
 
+                {/* Quick banner when viewing a different stage on a shipment with saved airline / MAWB info */}
+                {milestoneUpdate.milestoneIndex !== INTERNATIONAL_DEPARTURE_MILESTONE_INDEX && (() => {
+                  const savedFlight = getInternationalFlightInfo(selectedShipment.milestoneHistory);
+                  if (!savedFlight) return null;
+                  const isPre =
+                    selectedShipment.currentMilestoneIndex < INTERNATIONAL_DEPARTURE_MILESTONE_INDEX ||
+                    !savedFlight.departureConfirmed ||
+                    isFlightInfoPreDepartureOnly(selectedShipment.milestoneHistory);
+                  return (
+                    <div className="bg-blue-50 border border-[#032B73]/30 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                      <div className="flex items-start space-x-2 text-xs text-[#032B73]">
+                        <Plane className="h-4 w-4 shrink-0 mt-0.5" />
+                        <div>
+                          <span className="font-black uppercase tracking-wide block">
+                            Airline &amp; MAWB Linked {isPre ? "(Pre-Departure • Hidden)" : "(Confirmed)"}
+                          </span>
+                          <span className="font-mono text-[11px] text-gray-700">
+                            {getDisplayAirlineName(savedFlight)} • MAWB: {savedFlight.mawbNumber}
+                            {savedFlight.flightNumber ? ` • ${savedFlight.flightNumber}` : ""}
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        id="btn-jump-international-flight"
+                        type="button"
+                        onClick={() => {
+                          setMilestoneUpdate({
+                            milestoneIndex: INTERNATIONAL_DEPARTURE_MILESTONE_INDEX,
+                            customDescription: MILESTONES[INTERNATIONAL_DEPARTURE_MILESTONE_INDEX].description
+                          });
+                        }}
+                        className="bg-[#032B73] hover:bg-blue-900 text-[#FFD700] text-[11px] font-bold px-3 py-1.5 rounded-lg shrink-0 transition-colors"
+                      >
+                        Manage Airline Details
+                      </button>
+                    </div>
+                  );
+                })()}
+
+                {/* Notice when International Departure is selected */}
+                {milestoneUpdate.milestoneIndex === INTERNATIONAL_DEPARTURE_MILESTONE_INDEX && (
+                  <div className="bg-[#032B73]/5 border border-[#032B73]/20 rounded-xl p-3 text-xs text-[#032B73] flex items-center space-x-2">
+                    <Plane className="h-4 w-4 shrink-0" />
+                    <span>
+                      Enter or update the airline, Master Air Waybill (MAWB), and flight details in the{" "}
+                      <strong>INTERNATIONAL AIRLINE &amp; CARGO DETAILS</strong> section directly below.
+                    </span>
+                  </div>
+                )}
+
                 {/* Quick banner when viewing a different stage on a shipment with saved carrier handover info */}
                 {milestoneUpdate.milestoneIndex !== LOCAL_DISTRIBUTION_MILESTONE_INDEX && (() => {
                   const savedCarrier = getThirdPartyTracking(selectedShipment.milestoneHistory);
@@ -2595,6 +2864,23 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
 
           </form>
 
+          {/* International Airline & Cargo Details (International Departure Milestone) */}
+          {milestoneUpdate.milestoneIndex === INTERNATIONAL_DEPARTURE_MILESTONE_INDEX && (
+            <div className="pt-6 border-t border-gray-100">
+              <InternationalFlightCard
+                shipment={selectedShipment}
+                allShipments={shipments}
+                consolidatedGroups={consolidatedMawbGroups}
+                savedInfo={getInternationalFlightInfo(selectedShipment.milestoneHistory)}
+                isPreDepartureOnly={isFlightInfoPreDepartureOnly(selectedShipment.milestoneHistory)}
+                saving={actionLoading === "flight-save"}
+                removing={actionLoading === "flight-remove"}
+                onSave={handleSaveInternationalFlight}
+                onRemove={handleRemoveInternationalFlight}
+              />
+            </div>
+          )}
+
           {/* Admin-Only Package Dimensions & Weight Management */}
           <div className="pt-6 border-t border-gray-100">
             <PackageDimensionsCard
@@ -2606,6 +2892,154 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
               onRemove={handleRemovePackageDimensions}
             />
           </div>
+        </div>
+      )}
+
+      {/* 3b. Consolidated MAWBs Panel */}
+      {activeTab === "mawb" && (
+        <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 space-y-5 animate-[fadeIn_0.2s_ease-out]">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-gray-100 pb-4">
+            <div className="flex items-center space-x-2.5">
+              <div className="h-9 w-9 rounded-lg bg-[#032B73] text-[#FFD700] flex items-center justify-center shrink-0">
+                <Plane className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-[#032B73]">
+                  Consolidated Airline Cargo (MAWB Records)
+                </h3>
+                <p className="text-xs text-gray-500">
+                  Manage Master Air Waybill records shared across multiple customer Shipplix AWBs without duplicating cargo records.
+                </p>
+              </div>
+            </div>
+            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-mono font-bold bg-blue-50 text-[#032B73] border border-blue-100 w-fit">
+              {consolidatedMawbGroups.length} Consolidated Record{consolidatedMawbGroups.length === 1 ? "" : "s"}
+            </span>
+          </div>
+
+          {consolidatedMawbGroups.length === 0 ? (
+            <div className="text-center py-12 bg-slate-50 rounded-xl border border-dashed border-gray-200 space-y-2">
+              <Plane className="h-8 w-8 text-gray-300 mx-auto" />
+              <p className="text-sm font-bold text-gray-600">No consolidated MAWB records yet</p>
+              <p className="text-xs text-gray-400 max-w-md mx-auto">
+                Open any shipment in the Fleet tab, go to Transit Status Control &rarr; International Departure, and save its airline and MAWB details to create or link a consolidated flight record.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {consolidatedMawbGroups.map((group) => {
+                const trackUrl = getAirlineTrackingUrl(group.info);
+                const confirmedCount = group.shipments.filter(
+                  (s) =>
+                    s.currentMilestoneIndex >= INTERNATIONAL_DEPARTURE_MILESTONE_INDEX &&
+                    Boolean(getInternationalFlightInfo(s.milestoneHistory)?.departureConfirmed) &&
+                    !isFlightInfoPreDepartureOnly(s.milestoneHistory)
+                ).length;
+
+                return (
+                  <div
+                    key={group.mawbKey}
+                    className="rounded-xl border border-gray-200 bg-slate-50 p-4 sm:p-5 space-y-3"
+                  >
+                    <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 border-b border-gray-200 pb-3">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-black text-sm sm:text-base text-[#032B73]">
+                            MAWB: {group.mawbNumber}
+                          </span>
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#032B73] text-[#FFD700] uppercase tracking-wider">
+                            {group.displayAirlineName}
+                          </span>
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
+                              confirmedCount === group.shipments.length
+                                ? "bg-emerald-100 text-emerald-800 border-emerald-200"
+                                : confirmedCount > 0
+                                  ? "bg-blue-100 text-[#032B73] border-blue-200"
+                                  : "bg-amber-100 text-amber-800 border-amber-200"
+                            }`}
+                          >
+                            {confirmedCount}/{group.shipments.length} Departed &amp; Visible
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-600 font-mono">
+                          {group.flightNumber && <span>Flight: <strong>{group.flightNumber}</strong></span>}
+                          {(group.originAirport || group.destinationAirport) && (
+                            <span>
+                              Route: <strong>{group.originAirport || "—"}</strong> &rarr;{" "}
+                              <strong>{group.destinationAirport || "—"}</strong>
+                            </span>
+                          )}
+                          {group.scheduledDepartureDate && (
+                            <span>Sched: {formatFlightDate(group.scheduledDepartureDate)}</span>
+                          )}
+                          {group.actualDepartureDate && (
+                            <span className="text-emerald-700 font-bold">
+                              Departed: {formatFlightDate(group.actualDepartureDate)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {trackUrl && (
+                          <a
+                            href={trackUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center space-x-1 bg-white hover:bg-gray-100 border border-gray-300 text-[#032B73] px-3 py-1.5 rounded-lg text-xs font-bold transition-colors"
+                          >
+                            <span>Airline Cargo Site</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            selectForMilestoneUpdate(
+                              group.shipments[0],
+                              INTERNATIONAL_DEPARTURE_MILESTONE_INDEX
+                            )
+                          }
+                          className="inline-flex items-center space-x-1 bg-[#FFD700] hover:bg-yellow-400 text-[#032B73] px-3 py-1.5 rounded-lg text-xs font-black transition-colors"
+                        >
+                          <Edit2 className="h-3 w-3" />
+                          <span>Edit Consolidated Flight</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <span className="text-[10px] font-mono font-bold text-gray-500 uppercase tracking-wider flex items-center space-x-1">
+                        <Users className="h-3 w-3" />
+                        <span>
+                          Linked Shipplix AWBs ({group.shipments.length})
+                        </span>
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        {group.shipments.map((s) => (
+                          <button
+                            key={s.trackingNumber}
+                            type="button"
+                            onClick={() =>
+                              selectForMilestoneUpdate(s, INTERNATIONAL_DEPARTURE_MILESTONE_INDEX)
+                            }
+                            className="inline-flex items-center space-x-1.5 bg-white hover:bg-blue-50 border border-gray-200 hover:border-[#032B73]/30 rounded-lg px-2.5 py-1.5 text-[11px] transition-colors"
+                          >
+                            <span className="font-mono font-bold text-[#032B73]">
+                              {s.trackingNumber}
+                            </span>
+                            <span className="text-gray-400">•</span>
+                            <span className="text-gray-600">{s.receiverName}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 

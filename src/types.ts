@@ -11,6 +11,42 @@ export interface ThirdPartyTrackingInfo {
 }
 
 export const LOCAL_DISTRIBUTION_MILESTONE_INDEX = 20;
+export const INTERNATIONAL_DEPARTURE_MILESTONE_INDEX = 13;
+
+export type AirlineName =
+  | 'Delta Air Lines'
+  | 'Turkish Airlines'
+  | 'Lufthansa Cargo'
+  | 'British Airways'
+  | 'KLM Cargo'
+  | 'Qatar Airways Cargo'
+  | 'Emirates SkyCargo'
+  | 'Ethiopian Airlines Cargo'
+  | 'Air France KLM Martinair Cargo'
+  | 'United Cargo'
+  | 'Virgin Atlantic'
+  | 'Kenya Airways Cargo'
+  | 'Air Canada Cargo'
+  | 'Brussels Airlines'
+  | 'Swiss WorldCargo'
+  | 'Singapore Airlines Cargo'
+  | 'Qatar Airways'
+  | 'Other';
+
+export interface InternationalFlightInfo {
+  airlineName: AirlineName;
+  customAirlineName?: string;
+  mawbNumber: string; // Flexible format supporting any airline cargo reference
+  flightNumber?: string;
+  originAirport?: string; // e.g. "Lagos – LOS"
+  destinationAirport?: string; // e.g. "Houston – IAH"
+  scheduledDepartureDate?: string; // YYYY-MM-DD
+  actualDepartureDate?: string; // YYYY-MM-DD
+  trackingUrl?: string; // Optional official https:// cargo tracking URL
+  departureConfirmed?: boolean; // Explicit admin confirmation of actual departure
+  consolidationGroupId?: string; // Shared internal ID linking shipments on one MAWB
+  updatedAt?: string; // ISO timestamp
+}
 
 export interface MilestoneHistoryEntry {
   milestoneIndex: number; // 0 to 45
@@ -19,6 +55,8 @@ export interface MilestoneHistoryEntry {
   timestamp: string; // ISO string
   thirdPartyTracking?: ThirdPartyTrackingInfo;
   handoverOnly?: boolean; // true only if carrier info was saved before milestone 20 was reached
+  internationalFlight?: InternationalFlightInfo;
+  flightInfoOnly?: boolean; // true only if airline/MAWB info was saved before milestone 13 was reached
 }
 
 export interface PackageDimensionsInfo {
