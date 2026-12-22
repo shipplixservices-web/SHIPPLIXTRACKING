@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Search, MapPin, Scale, Package, Calendar, RefreshCw, Send, AlertCircle, FileText, CheckCircle2 } from "lucide-react";
 import { Shipment, MILESTONES } from "../types.js";
-import { supabase, mapDbShipmentToShipment } from "../supabaseClient.js";
+import { supabase, PUBLIC_SHIPMENT_COLUMNS, mapDbPublicShipmentToShipment } from "../supabaseClient.js";
 import StaticMap from "./StaticMap.tsx";
 import Timeline from "./Timeline.tsx";
 import ShipplixLogo from "./ShipplixLogo.tsx";
@@ -50,7 +50,7 @@ export default function CustomerPortal({ initialTrackingQuery = "" }: CustomerPo
       // Query Supabase directly for real-time tracking accuracy
       const { data, error: dbError } = await supabase
         .from("shipments")
-        .select("*")
+        .select(PUBLIC_SHIPMENT_COLUMNS)
         .eq("tracking_number", trimmed)
         .maybeSingle();
 
@@ -67,7 +67,7 @@ export default function CustomerPortal({ initialTrackingQuery = "" }: CustomerPo
         return;
       }
 
-      const mapped = mapDbShipmentToShipment(data);
+      const mapped = mapDbPublicShipmentToShipment(data);
       if (mapped) {
         setShipment(mapped);
       } else {
@@ -111,7 +111,7 @@ export default function CustomerPortal({ initialTrackingQuery = "" }: CustomerPo
         },
         (payload) => {
           if (payload.new) {
-            const mapped = mapDbShipmentToShipment(payload.new);
+            const mapped = mapDbPublicShipmentToShipment(payload.new);
             if (mapped) {
               setShipment(mapped);
             }
@@ -125,12 +125,12 @@ export default function CustomerPortal({ initialTrackingQuery = "" }: CustomerPo
       try {
         const { data, error: pollError } = await supabase
           .from("shipments")
-          .select("*")
+          .select(PUBLIC_SHIPMENT_COLUMNS)
           .eq("tracking_number", searchedNumber)
           .maybeSingle();
 
         if (data && !pollError) {
-          const mapped = mapDbShipmentToShipment(data);
+          const mapped = mapDbPublicShipmentToShipment(data);
           if (mapped) {
             setShipment(mapped);
           }

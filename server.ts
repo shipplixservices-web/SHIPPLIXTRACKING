@@ -5,7 +5,7 @@ import dotenv from "dotenv";
 dotenv.config();
 import { createServer as createViteServer } from "vite";
 import { Shipment, MILESTONES, MilestoneHistoryEntry, NotificationEntry } from "./src/types.js";
-import { supabase, mapDbShipmentToShipment } from "./src/supabaseClient.js";
+import { supabase, PUBLIC_SHIPMENT_COLUMNS, mapDbPublicShipmentToShipment } from "./src/supabaseClient.js";
 
 const app = express();
 const PORT = 3000;
@@ -316,7 +316,7 @@ app.get("/api/shipments", async (req, res) => {
   try {
     const { data, error } = await supabase
       .from("shipments")
-      .select("*")
+      .select(PUBLIC_SHIPMENT_COLUMNS)
       .order("created_at", { ascending: false });
 
     if (error) {
@@ -324,7 +324,7 @@ app.get("/api/shipments", async (req, res) => {
       return res.status(500).json({ success: false, message: error.message });
     }
 
-    const shipments = (data || []).map(mapDbShipmentToShipment);
+    const shipments = (data || []).map(mapDbPublicShipmentToShipment);
     res.json({ success: true, shipments });
   } catch (err: any) {
     console.error("Exception fetching shipments:", err);
@@ -338,7 +338,7 @@ app.get("/api/shipments/:trackingNumber", async (req, res) => {
   try {
     const { data, error } = await supabase
       .from("shipments")
-      .select("*")
+      .select(PUBLIC_SHIPMENT_COLUMNS)
       .eq("tracking_number", trackingNumber.trim().toUpperCase())
       .maybeSingle();
 
@@ -354,7 +354,7 @@ app.get("/api/shipments/:trackingNumber", async (req, res) => {
       });
     }
 
-    res.json({ success: true, shipment: mapDbShipmentToShipment(data) });
+    res.json({ success: true, shipment: mapDbPublicShipmentToShipment(data) });
   } catch (err: any) {
     console.error("Exception fetching single shipment:", err);
     res.status(500).json({ success: false, message: err.message || err });
@@ -571,22 +571,22 @@ app.get("/api/stats", async (req, res) => {
   try {
     const { data, error } = await supabase
       .from("shipments")
-      .select("*");
+      .select("current_milestone_index, booking_date");
 
     if (error) {
       console.error("Error fetching stats from Supabase:", error);
       return res.status(500).json({ success: false, message: error.message });
     }
 
-    const shipments = (data || []).map(mapDbShipmentToShipment);
+    const shipments = data || [];
     
     const totalShipments = shipments.length;
-    const deliveredShipments = shipments.filter(s => s.currentMilestoneIndex === 23).length; // "Delivered" is index 23
-    const pendingVerification = shipments.filter(s => s.currentMilestoneIndex === 0).length;
-    const inTransit = shipments.filter(s => s.currentMilestoneIndex > 0 && s.currentMilestoneIndex < 23).length;
+    const deliveredShipments = shipments.filter(s => Number(s.current_milestone_index) === 23).length; // "Delivered" is index 23
+    const pendingVerification = shipments.filter(s => Number(s.current_milestone_index) === 0).length;
+    const inTransit = shipments.filter(s => Number(s.current_milestone_index) > 0 && Number(s.current_milestone_index) < 23).length;
     
     const todayStr = "2026-06-27"; // Context reference date
-    const todayBookings = shipments.filter(s => s.bookingDate === todayStr).length;
+    const todayBookings = shipments.filter(s => s.booking_date === todayStr).length;
 
     res.json({
       success: true,

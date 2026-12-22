@@ -80,14 +80,26 @@ export interface PackageDimensionsInfo {
   updatedAt?: string; // ISO timestamp
 }
 
+export interface ReceiverAddressInfo {
+  streetAddress: string;
+  apartmentSuite?: string; // Optional apartment / suite / unit number
+  additionalInfo?: string; // Optional delivery notes / landmarks
+  city: string;
+  state: string;
+  postalCode: string; // ZIP / Postal Code
+  country: string;
+  updatedAt?: string; // ISO timestamp
+}
+
 export interface NotificationEntry {
   id: string;
   timestamp: string; // ISO string
-  type: 'email' | 'whatsapp' | 'package_dimensions';
+  type: 'email' | 'whatsapp' | 'package_dimensions' | 'receiver_address';
   recipient: string;
   milestoneName: string;
   status: 'sent' | 'pending' | 'failed';
   packageDimensions?: PackageDimensionsInfo;
+  receiverAddress?: ReceiverAddressInfo;
 }
 
 export interface Shipment {

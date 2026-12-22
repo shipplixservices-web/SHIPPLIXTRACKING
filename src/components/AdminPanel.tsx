@@ -13,10 +13,13 @@ import {
   ThirdPartyTrackingInfo,
   ShipmentPackageItem,
   InternationalFlightInfo,
+  ReceiverAddressInfo,
 } from "../types.js";
 import ShipplixLogo from "./ShipplixLogo.tsx";
 import PackageDimensionsCard from "./PackageDimensionsCard.tsx";
 import InternationalFlightCard, { SaveInternationalFlightOptions } from "./InternationalFlightCard.tsx";
+import ReceiverAddressCard from "./ReceiverAddressCard.tsx";
+import ReceiverAddressFields from "./ReceiverAddressFields.tsx";
 import { supabase, mapDbShipmentToShipment } from "../supabaseClient.js";
 import {
   CARRIER_OPTIONS,
@@ -50,6 +53,17 @@ import {
   removeInternationalFlightFromHistory,
   upsertInternationalFlightInHistory,
 } from "../utils/internationalFlight.ts";
+import {
+  ReceiverAddressFormState,
+  createEmptyReceiverAddressForm,
+  formatReceiverAddressBadge,
+  getReceiverAddress,
+  hasAnyAddressInput,
+  receiverAddressToForm,
+  removeReceiverAddressFromNotifications,
+  upsertReceiverAddressInNotifications,
+  validateReceiverAddressForm,
+} from "../utils/receiverAddress.ts";
 
 interface AdminPanelProps {
   onTrackingRequest: (trackingNumber: string) => void;
@@ -306,12 +320,31 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
   const [editPkgError, setEditPkgError] = useState<string | null>(null);
   const [editPkgCleared, setEditPkgCleared] = useState(false);
 
+  // Receiver Delivery Address state (Create Booking & Quick Edit Modal)
+  const [newAddrForm, setNewAddrForm] = useState<ReceiverAddressFormState>(() =>
+    createEmptyReceiverAddressForm("United States")
+  );
+  const [newAddrError, setNewAddrError] = useState<string | null>(null);
+  const [editAddrForm, setEditAddrForm] = useState<ReceiverAddressFormState>(() =>
+    createEmptyReceiverAddressForm("United States")
+  );
+  const [editAddrError, setEditAddrError] = useState<string | null>(null);
+  const [editAddrCleared, setEditAddrCleared] = useState(false);
+
   const openEditShipment = (sh: Shipment) => {
     setEditingShipment(sh);
     const saved = getShipmentPackages(sh.notifications);
     setEditPkgForms(saved.length > 0 ? packagesToFormList(saved) : [createEmptyPackageForm()]);
     setEditPkgError(null);
     setEditPkgCleared(false);
+    setEditAddrForm(
+      receiverAddressToForm(
+        getReceiverAddress(sh.notifications),
+        sh.destinationCountry || "United States"
+      )
+    );
+    setEditAddrError(null);
+    setEditAddrCleared(false);
   };
 
   const closeEditShipment = () => {
@@ -319,6 +352,9 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
     setEditPkgForms([createEmptyPackageForm()]);
     setEditPkgError(null);
     setEditPkgCleared(false);
+    setEditAddrForm(createEmptyReceiverAddressForm("United States"));
+    setEditAddrError(null);
+    setEditAddrCleared(false);
   };
 
   // Milestone Update state
@@ -602,7 +638,23 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
 
       const referenceNumber = newShipment.referenceNumber || `REF-${Math.floor(10000000 + Math.random() * 90000000)}`;
 
-      const initialNotifs = [
+      // Validate optional Complete Delivery Address entered during booking
+      const addrValidation = validateReceiverAddressForm(newAddrForm, {
+        requireAddress: false,
+        receiverName: newShipment.receiverName,
+        requireReceiverName: true,
+      });
+      if (!addrValidation.valid) {
+        const msg =
+          addrValidation.error ||
+          "Please complete all required delivery address fields.";
+        setNewAddrError(msg);
+        showSystemMessage("error", msg);
+        return;
+      }
+      setNewAddrError(null);
+
+      let initialNotifs: any[] = [
         {
           id: `notif-email-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
           timestamp: nowStr,
@@ -620,6 +672,13 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
           status: "sent"
         }
       ];
+
+      if (!addrValidation.isEmpty && addrValidation.data) {
+        initialNotifs = upsertReceiverAddressInNotifications(
+          initialNotifs,
+          addrValidation.data
+        );
+      }
 
       const dbShipment = {
         tracking_number: trackingNum,
@@ -686,6 +745,8 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
         shipmentNotes: "",
         portGateway: ""
       });
+      setNewAddrForm(createEmptyReceiverAddressForm("United States"));
+      setNewAddrError(null);
       fetchDashboardData();
       setActiveTab("fleet");
     } catch (err: any) {
@@ -716,12 +777,40 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
     let updatedNotifications = editingShipment.notifications || [];
     if (!pkgValidation.isEmpty && pkgValidation.packages.length > 0) {
       updatedNotifications = upsertShipmentPackagesInNotifications(
-        editingShipment.notifications,
+        updatedNotifications,
         pkgValidation.packages
       );
     } else if (pkgValidation.isEmpty && (editPkgCleared || existingPackages.length > 0)) {
       updatedNotifications = removePackageDimensionsFromNotifications(
-        editingShipment.notifications
+        updatedNotifications
+      );
+    }
+
+    // Validate optional Complete Delivery Address in Quick Edit modal
+    const addrValidation = validateReceiverAddressForm(editAddrForm, {
+      requireAddress: false,
+      receiverName: editingShipment.receiverName,
+      requireReceiverName: true,
+    });
+    if (!addrValidation.valid) {
+      const msg =
+        addrValidation.error ||
+        "Please complete all required delivery address fields.";
+      setEditAddrError(msg);
+      showSystemMessage("error", msg);
+      return;
+    }
+    setEditAddrError(null);
+
+    const existingAddr = getReceiverAddress(editingShipment.notifications);
+    if (!addrValidation.isEmpty && addrValidation.data) {
+      updatedNotifications = upsertReceiverAddressInNotifications(
+        updatedNotifications,
+        addrValidation.data
+      );
+    } else if (addrValidation.isEmpty && (editAddrCleared || Boolean(existingAddr))) {
+      updatedNotifications = removeReceiverAddressFromNotifications(
+        updatedNotifications
       );
     }
 
@@ -983,6 +1072,93 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
       return false;
     } catch {
       showSystemMessage("error", "Network error removing package measurements.");
+      return false;
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  // Save or update private admin-only receiver delivery address (plus receiver name & phone)
+  const handleSaveReceiverAddress = async (payload: {
+    receiverName: string;
+    phoneNumber: string;
+    address: ReceiverAddressInfo;
+  }): Promise<boolean> => {
+    if (!selectedShipment) return false;
+    setActionLoading("addr-save");
+    try {
+      const hadExisting = Boolean(getReceiverAddress(selectedShipment.notifications));
+      const updatedNotifications = upsertReceiverAddressInNotifications(
+        selectedShipment.notifications,
+        payload.address
+      );
+
+      const { data, error } = await supabase
+        .from("shipments")
+        .update({
+          receiver_name: payload.receiverName,
+          phone_number: payload.phoneNumber,
+          notifications: updatedNotifications,
+        })
+        .eq("tracking_number", selectedShipment.trackingNumber)
+        .select();
+
+      if (error) {
+        showSystemMessage("error", error.message || "Failed to save delivery address.");
+        return false;
+      }
+
+      if (data && data[0]) {
+        const mapped = mapDbShipmentToShipment(data[0]);
+        setSelectedShipment(mapped);
+        showSystemMessage(
+          "success",
+          hadExisting
+            ? `Delivery address updated for ${selectedShipment.trackingNumber}.`
+            : `Delivery address saved for ${selectedShipment.trackingNumber}.`
+        );
+        fetchDashboardData();
+        return true;
+      }
+      return false;
+    } catch {
+      showSystemMessage("error", "Network error saving delivery address.");
+      return false;
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  // Remove private admin-only receiver delivery address WITHOUT affecting customer record or milestones
+  const handleRemoveReceiverAddress = async (): Promise<boolean> => {
+    if (!selectedShipment) return false;
+    setActionLoading("addr-remove");
+    try {
+      const updatedNotifications = removeReceiverAddressFromNotifications(
+        selectedShipment.notifications
+      );
+
+      const { data, error } = await supabase
+        .from("shipments")
+        .update({ notifications: updatedNotifications })
+        .eq("tracking_number", selectedShipment.trackingNumber)
+        .select();
+
+      if (error) {
+        showSystemMessage("error", error.message || "Failed to remove delivery address.");
+        return false;
+      }
+
+      if (data && data[0]) {
+        const mapped = mapDbShipmentToShipment(data[0]);
+        setSelectedShipment(mapped);
+        showSystemMessage("success", `Delivery address removed from ${selectedShipment.trackingNumber}.`);
+        fetchDashboardData();
+        return true;
+      }
+      return false;
+    } catch {
+      showSystemMessage("error", "Network error removing delivery address.");
       return false;
     } finally {
       setActionLoading(null);
@@ -1759,11 +1935,25 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
                           </td>
 
                           {/* Destination */}
-                          <td className="py-3.5 px-4 font-semibold text-gray-700">
+                          <td className="py-3.5 px-4 font-semibold text-gray-700 space-y-1">
                             <div className="flex items-center">
-                              <MapPin className="h-3.5 w-3.5 text-gray-400 mr-1.5" />
+                              <MapPin className="h-3.5 w-3.5 text-gray-400 mr-1.5 shrink-0" />
                               <span>{s.destinationCountry}</span>
                             </div>
+                            {(() => {
+                              const addr = getReceiverAddress(s.notifications);
+                              if (!addr) return null;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditShipment(s)}
+                                  title="View or edit saved delivery address (admin only)"
+                                  className="inline-flex items-center space-x-1 text-[9px] font-mono font-bold text-[#032B73] bg-slate-100 hover:bg-blue-50 border border-gray-200 px-1.5 py-0.5 rounded w-fit transition-colors"
+                                >
+                                  <span>{formatReceiverAddressBadge(addr)}</span>
+                                </button>
+                              );
+                            })()}
                           </td>
 
                           {/* Weight & Type */}
@@ -2269,6 +2459,61 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
                     );
                   })()}
 
+                  {/* Admin-Only Complete Delivery Address Section */}
+                  <div className="rounded-xl border border-gray-200 bg-slate-50 p-4 space-y-3 mt-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-2">
+                      <div className="flex items-center space-x-2">
+                        <MapPin className="h-4 w-4 text-[#032B73]" />
+                        <span className="text-xs font-black uppercase tracking-wider text-[#032B73]">
+                          Complete Delivery Address
+                        </span>
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-bold bg-[#032B73]/10 text-[#032B73] border border-[#032B73]/20 uppercase tracking-wider">
+                          Admin Only
+                        </span>
+                      </div>
+                      {(getReceiverAddress(editingShipment.notifications) ||
+                        hasAnyAddressInput(editAddrForm)) && (
+                        <button
+                          id="btn-clear-edit-addr"
+                          type="button"
+                          onClick={() => {
+                            setEditAddrForm(
+                              createEmptyReceiverAddressForm(
+                                editingShipment.destinationCountry || "United States"
+                              )
+                            );
+                            setEditAddrError(null);
+                            setEditAddrCleared(true);
+                          }}
+                          className="text-[10px] font-bold text-red-600 hover:underline"
+                        >
+                          Clear Address
+                        </button>
+                      )}
+                    </div>
+
+                    <p className="text-[10px] text-gray-500">
+                      Private structured receiver delivery address (hidden from customers). Apt/Suite and additional info are optional.
+                    </p>
+
+                    {editAddrError && (
+                      <div className="bg-red-50 border-l-4 border-red-500 rounded px-3 py-2 text-xs text-red-700 flex items-center space-x-1.5">
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                        <span>{editAddrError}</span>
+                      </div>
+                    )}
+
+                    <ReceiverAddressFields
+                      idPrefix="edit-addr"
+                      value={editAddrForm}
+                      onChange={(next) => {
+                        setEditAddrError(null);
+                        setEditAddrCleared(false);
+                        setEditAddrForm(next);
+                      }}
+                    />
+                  </div>
+
                   <div className="flex justify-end space-x-2 pt-4 border-t border-gray-100">
                     <button
                       type="button"
@@ -2409,7 +2654,14 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
                 <select
                   id="form-destination"
                   value={newShipment.destinationCountry}
-                  onChange={(e) => setNewShipment({ ...newShipment, destinationCountry: e.target.value })}
+                  onChange={(e) => {
+                    const nextDest = e.target.value;
+                    setNewShipment({ ...newShipment, destinationCountry: nextDest });
+                    setNewAddrForm((prev) => ({
+                      ...prev,
+                      country: nextDest,
+                    }));
+                  }}
                   className="w-full border border-gray-200 rounded-lg p-2.5 text-sm font-semibold"
                 >
                   <option value="United States">United States</option>
@@ -2493,6 +2745,47 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
                 value={newShipment.shipmentNotes}
                 onChange={(e) => setNewShipment({ ...newShipment, shipmentNotes: e.target.value })}
                 className="w-full border border-gray-200 rounded-lg p-2.5 text-sm"
+              />
+            </div>
+
+            {/* Optional Complete Delivery Address captured during Booking */}
+            <div className="rounded-xl border border-gray-200 bg-slate-50 p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-2.5">
+                <div className="flex items-center space-x-2">
+                  <div className="h-7 w-7 rounded-lg bg-[#032B73] text-[#FFD700] flex items-center justify-center shrink-0">
+                    <MapPin className="h-3.5 w-3.5" />
+                  </div>
+                  <div>
+                    <h4 className="text-xs font-black uppercase tracking-wider text-[#032B73]">
+                      Complete Delivery Address
+                    </h4>
+                    <p className="text-[10px] text-gray-500">
+                      Optional during booking — automatically saved onto the shipment record (admin only, hidden from public tracking).
+                    </p>
+                  </div>
+                </div>
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-bold bg-[#032B73]/10 text-[#032B73] border border-[#032B73]/20 uppercase tracking-wider">
+                  Admin Only
+                </span>
+              </div>
+
+              {newAddrError && (
+                <div
+                  id="new-addr-error"
+                  className="bg-red-50 border-l-4 border-red-500 rounded px-3 py-2 text-xs text-red-700 flex items-center space-x-1.5"
+                >
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                  <span>{newAddrError}</span>
+                </div>
+              )}
+
+              <ReceiverAddressFields
+                idPrefix="new-addr"
+                value={newAddrForm}
+                onChange={(next) => {
+                  setNewAddrError(null);
+                  setNewAddrForm(next);
+                }}
               />
             </div>
 
@@ -2994,6 +3287,21 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
               removing={actionLoading === "pkg-remove"}
               onSavePackages={handleSavePackages}
               onRemoveAll={handleRemovePackageDimensions}
+            />
+          </div>
+
+          {/* Admin-Only Complete Receiver Delivery Address */}
+          <div className="pt-6 border-t border-gray-100">
+            <ReceiverAddressCard
+              trackingNumber={selectedShipment.trackingNumber}
+              receiverName={selectedShipment.receiverName}
+              phoneNumber={selectedShipment.phoneNumber || ""}
+              destinationCountry={selectedShipment.destinationCountry}
+              savedAddress={getReceiverAddress(selectedShipment.notifications)}
+              saving={actionLoading === "addr-save"}
+              removing={actionLoading === "addr-remove"}
+              onSave={handleSaveReceiverAddress}
+              onRemove={handleRemoveReceiverAddress}
             />
           </div>
         </div>
