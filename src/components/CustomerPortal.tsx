@@ -3,7 +3,6 @@ import { useSearchParams } from "react-router-dom";
 import { Search, MapPin, Scale, Package, Calendar, RefreshCw, Send, AlertCircle, FileText, CheckCircle2 } from "lucide-react";
 import { Shipment, MILESTONES } from "../types.js";
 import { supabase, PUBLIC_SHIPMENT_COLUMNS, mapDbPublicShipmentToShipment } from "../supabaseClient.js";
-import StaticMap from "./StaticMap.tsx";
 import Timeline from "./Timeline.tsx";
 import ShipplixLogo from "./ShipplixLogo.tsx";
 import LatestShipmentUpdate from "./LatestShipmentUpdate.tsx";
@@ -309,71 +308,66 @@ export default function CustomerPortal({ initialTrackingQuery = "" }: CustomerPo
             </div>
           </div>
 
-          {/* Map & Detail Card Side-by-Side */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-            {/* Static Route Radar Map Component */}
-            <div className="lg:col-span-2 space-y-4" id="static-route-map-container">
-              <StaticMap shipment={shipment} />
-            </div>
+          {/* Shipment Specs & Timeline */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 items-start">
+            {/* Shipment Details Card */}
+            <div className="lg:col-span-1 lg:sticky lg:top-6 bg-[#032B73] text-white rounded-xl p-6 shadow-md border-b-4 border-[#FFD700] space-y-6">
+              <h3 className="text-lg font-black tracking-tight border-b border-white/10 pb-3 flex items-center space-x-2">
+                <FileText className="h-5 w-5 text-[#FFD700]" />
+                <span>Shipment Specs</span>
+              </h3>
 
-          {/* Shipment Details Card */}
-          <div className="bg-[#032B73] text-white rounded-xl p-6 shadow-md border-b-4 border-[#FFD700] space-y-6">
-            <h3 className="text-lg font-black tracking-tight border-b border-white/10 pb-3 flex items-center space-x-2">
-              <FileText className="h-5 w-5 text-[#FFD700]" />
-              <span>Shipment Specs</span>
-            </h3>
+              <div className="space-y-4 font-mono text-xs">
+                <div className="flex justify-between gap-3 py-1 border-b border-white/5">
+                  <span className="text-blue-200 shrink-0">Tracking Reference:</span>
+                  <span className="font-bold text-white text-right break-all">{shipment.trackingNumber}</span>
+                </div>
 
-            <div className="space-y-4 font-mono text-xs">
-              <div className="flex justify-between py-1 border-b border-white/5">
-                <span className="text-blue-200">Tracking Reference:</span>
-                <span className="font-bold text-white text-right">{shipment.trackingNumber}</span>
-              </div>
+                <div className="flex justify-between gap-3 py-1 border-b border-white/5">
+                  <span className="text-blue-200 shrink-0">Sender Hub:</span>
+                  <span className="font-bold text-white text-right">{shipment.senderName}</span>
+                </div>
 
-              <div className="flex justify-between py-1 border-b border-white/5">
-                <span className="text-blue-200">Sender Hub:</span>
-                <span className="font-bold text-white text-right">{shipment.senderName}</span>
-              </div>
+                <div className="flex justify-between gap-3 py-1 border-b border-white/5">
+                  <span className="text-blue-200 shrink-0">Consignee/Receiver:</span>
+                  <span className="font-bold text-white text-right">{shipment.receiverName}</span>
+                </div>
 
-              <div className="flex justify-between py-1 border-b border-white/5">
-                <span className="text-blue-200">Consignee/Receiver:</span>
-                <span className="font-bold text-white text-right">{shipment.receiverName}</span>
-              </div>
+                <div className="flex justify-between gap-3 py-1 border-b border-white/5">
+                  <span className="text-blue-200 shrink-0">Destination Port:</span>
+                  <span className="font-bold text-[#FFD700] text-right flex items-center justify-end">
+                    <MapPin className="h-3.5 w-3.5 mr-1 shrink-0" />
+                    <span>{shipment.destinationCountry} {shipment.portGateway ? `(${shipment.portGateway})` : ""}</span>
+                  </span>
+                </div>
 
-              <div className="flex justify-between py-1 border-b border-white/5">
-                <span className="text-blue-200">Destination Port:</span>
-                <span className="font-bold text-[#FFD700] text-right flex items-center">
-                  <MapPin className="h-3.5 w-3.5 mr-1" />
-                  {shipment.destinationCountry} {shipment.portGateway ? `(${shipment.portGateway})` : ""}
-                </span>
-              </div>
-
-                <div className="flex justify-between py-1 border-b border-white/5">
-                  <span className="text-blue-200">Service Logistics Tier:</span>
+                <div className="flex justify-between gap-3 py-1 border-b border-white/5">
+                  <span className="text-blue-200 shrink-0">Service Logistics Tier:</span>
                   <span className="font-bold text-white text-right bg-white/10 px-2 py-0.5 rounded uppercase tracking-wider">
                     {shipment.serviceType} Speed
                   </span>
                 </div>
 
-                <div className="flex justify-between py-1 border-b border-white/5">
-                  <span className="text-blue-200">Consolidated Weight:</span>
-                  <span className="font-bold text-white text-right flex items-center">
-                    <Scale className="h-3.5 w-3.5 mr-1" />
+                <div className="flex justify-between gap-3 py-1 border-b border-white/5">
+                  <span className="text-blue-200 shrink-0">Consolidated Weight:</span>
+                  <span className="font-bold text-white text-right flex items-center justify-end">
+                    <Scale className="h-3.5 w-3.5 mr-1 shrink-0" />
                     {shipment.weight} KG
                   </span>
                 </div>
 
-                <div className="flex justify-between py-1 border-b border-white/5">
-                  <span className="text-blue-200">Total Parcels:</span>
-                  <span className="font-bold text-white text-right flex items-center">
-                    <Package className="h-3.5 w-3.5 mr-1" />
+                <div className="flex justify-between gap-3 py-1 border-b border-white/5">
+                  <span className="text-blue-200 shrink-0">Total Parcels:</span>
+                  <span className="font-bold text-white text-right flex items-center justify-end">
+                    <Package className="h-3.5 w-3.5 mr-1 shrink-0" />
                     {shipment.numberOfPackages} Package(s)
                   </span>
                 </div>
 
-                <div className="flex justify-between py-1">
-                  <span className="text-blue-200">Est. Arrival Gate:</span>
-                  <span className="font-bold text-[#FFD700] text-right flex items-center">
-                    <Calendar className="h-3.5 w-3.5 mr-1" />
+                <div className="flex justify-between gap-3 py-1">
+                  <span className="text-blue-200 shrink-0">Est. Arrival Gate:</span>
+                  <span className="font-bold text-[#FFD700] text-right flex items-center justify-end">
+                    <Calendar className="h-3.5 w-3.5 mr-1 shrink-0" />
                     {formatSimpleDate(shipment.expectedDeliveryDate)}
                   </span>
                 </div>
@@ -390,15 +384,15 @@ export default function CustomerPortal({ initialTrackingQuery = "" }: CustomerPo
                 </div>
               )}
             </div>
-          </div>
 
-          {/* Timeline Row */}
-          <div className="max-w-4xl mx-auto w-full">
-            <Timeline 
-              currentMilestoneIndex={shipment.currentMilestoneIndex} 
-              milestoneHistory={shipment.milestoneHistory}
-              isPaused={shipment.isPaused}
-            />
+            {/* Timeline Column */}
+            <div className="lg:col-span-2 w-full min-w-0">
+              <Timeline 
+                currentMilestoneIndex={shipment.currentMilestoneIndex} 
+                milestoneHistory={shipment.milestoneHistory}
+                isPaused={shipment.isPaused}
+              />
+            </div>
           </div>
 
         </div>
