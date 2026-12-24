@@ -103,7 +103,7 @@ export default function App() {
           {/* Lower Copyright Row */}
           <div className="border-t border-gray-800 mt-12 pt-6 flex flex-col sm:flex-row justify-between items-center text-center sm:text-left gap-4">
             <p className="text-[10px] text-gray-500 font-mono">
-              © {new Date().getFullYear()} SHIPPLIX SERVICES CO. LTD. All rights reserved. Registered International Logistics forwarder with local airport cargo clearance credentials.
+              © {new Date().getFullYear()} SHIPPLIX SERVICES
             </p>
           </div>
         </div>
