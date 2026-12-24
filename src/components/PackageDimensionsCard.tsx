@@ -16,8 +16,9 @@ import { ShipmentPackageItem } from "../types.js";
 import {
   PackageDimensionsFormState,
   US_DIM_DIVISOR,
+  calculateChargeableWeightForPackage,
+  calculateDimWeightForPackage,
   calculateDimWeightFromForm,
-  calculateDimWeightLbs,
   calculateDraftFormsSummary,
   calculatePackagesSummary,
   createEmptyPackageForm,
@@ -67,7 +68,7 @@ export default function PackageDimensionsCard({
   const savedSignature = savedPackages
     .map(
       (p) =>
-        `${p.id}:${p.packageNumber}:${p.lengthIn ?? ""}:${p.widthIn ?? ""}:${p.heightIn ?? ""}:${p.actualWeightLbs ?? ""}:${p.updatedAt ?? ""}`
+        `${p.id}:${p.packageNumber}:${p.description ?? ""}:${p.lengthIn ?? ""}:${p.widthIn ?? ""}:${p.heightIn ?? ""}:${p.dimensionUnit ?? "in"}:${p.actualWeightLbs ?? ""}:${p.weightUnit ?? "lbs"}:${p.updatedAt ?? ""}`
     )
     .join("|");
 
@@ -406,43 +407,49 @@ export default function PackageDimensionsCard({
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-50 border-b border-gray-200 font-mono text-[10px] uppercase tracking-wider text-gray-500">
-                    <th className="py-2.5 px-3">Package Number</th>
-                    <th className="py-2.5 px-3">Length</th>
-                    <th className="py-2.5 px-3">Width</th>
-                    <th className="py-2.5 px-3">Height</th>
-                    <th className="py-2.5 px-3">Gross Weight</th>
-                    <th className="py-2.5 px-3">DIM Weight (÷{US_DIM_DIVISOR})</th>
+                    <th className="py-2.5 px-3">Package</th>
+                    <th className="py-2.5 px-3">Contents</th>
+                    <th className="py-2.5 px-3">Dimensions</th>
+                    <th className="py-2.5 px-3">Actual Wt</th>
+                    <th className="py-2.5 px-3">DIM Wt</th>
+                    <th className="py-2.5 px-3">Chargeable</th>
                     <th className="py-2.5 px-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100 font-mono">
                   {savedPackages.map((pkg) => {
-                    const dimWt = calculateDimWeightLbs(pkg);
+                    const dimUnit = pkg.dimensionUnit === "cm" ? "cm" : "in";
+                    const wtUnit = pkg.weightUnit === "kg" ? "kg" : "lbs";
+                    const dimRes = calculateDimWeightForPackage(pkg);
+                    const chgRes = calculateChargeableWeightForPackage(pkg);
+                    const hasAllDims = Boolean(pkg.lengthIn && pkg.widthIn && pkg.heightIn);
                     const isConfirmingDel = confirmDeletePkgId === pkg.id;
                     return (
                       <tr key={pkg.id} className="hover:bg-blue-50/30 transition-colors">
-                        <td className="py-2.5 px-3 font-bold text-[#032B73]">
+                        <td className="py-2.5 px-3 font-bold text-[#032B73] whitespace-nowrap">
                           <span className="inline-flex items-center space-x-1.5">
                             <Package className="h-3.5 w-3.5 shrink-0" />
                             <span>Package {pkg.packageNumber}</span>
                           </span>
                         </td>
-                        <td className="py-2.5 px-3 text-gray-800">
-                          {pkg.lengthIn ? `${formatMeasurement(pkg.lengthIn)} in` : "—"}
+                        <td className="py-2.5 px-3 text-gray-700 font-sans">
+                          {pkg.description || "—"}
                         </td>
-                        <td className="py-2.5 px-3 text-gray-800">
-                          {pkg.widthIn ? `${formatMeasurement(pkg.widthIn)} in` : "—"}
-                        </td>
-                        <td className="py-2.5 px-3 text-gray-800">
-                          {pkg.heightIn ? `${formatMeasurement(pkg.heightIn)} in` : "—"}
-                        </td>
-                        <td className="py-2.5 px-3 font-bold text-[#032B73]">
-                          {pkg.actualWeightLbs
-                            ? `${formatMeasurement(pkg.actualWeightLbs)} lbs`
+                        <td className="py-2.5 px-3 text-gray-800 whitespace-nowrap">
+                          {hasAllDims
+                            ? `${formatMeasurement(pkg.lengthIn)}×${formatMeasurement(pkg.widthIn)}×${formatMeasurement(pkg.heightIn)} ${dimUnit}`
                             : "—"}
                         </td>
-                        <td className="py-2.5 px-3 text-gray-600">
-                          {dimWt !== null ? `${formatMeasurement(dimWt)} lbs` : "—"}
+                        <td className="py-2.5 px-3 font-bold text-[#032B73] whitespace-nowrap">
+                          {pkg.actualWeightLbs
+                            ? `${formatMeasurement(pkg.actualWeightLbs)} ${wtUnit}`
+                            : "—"}
+                        </td>
+                        <td className="py-2.5 px-3 text-gray-600 whitespace-nowrap">
+                          {dimRes !== null ? `${formatMeasurement(dimRes.value)} ${dimRes.unit}` : "—"}
+                        </td>
+                        <td className="py-2.5 px-3 font-bold text-gray-800 whitespace-nowrap">
+                          {chgRes !== null ? `${formatMeasurement(chgRes.value)} ${chgRes.unit}` : "—"}
                         </td>
                         <td className="py-2.5 px-3 text-right">
                           {isConfirmingDel ? (
@@ -499,7 +506,10 @@ export default function PackageDimensionsCard({
           {/* Mobile Cards */}
           <div className="md:hidden space-y-2.5">
             {savedPackages.map((pkg) => {
-              const dimWt = calculateDimWeightLbs(pkg);
+              const dimUnit = pkg.dimensionUnit === "cm" ? "cm" : "in";
+              const wtUnit = pkg.weightUnit === "kg" ? "kg" : "lbs";
+              const dimRes = calculateDimWeightForPackage(pkg);
+              const chgRes = calculateChargeableWeightForPackage(pkg);
               const isConfirmingDel = confirmDeletePkgId === pkg.id;
               return (
                 <div
@@ -548,31 +558,43 @@ export default function PackageDimensionsCard({
                       </div>
                     )}
                   </div>
+                  {pkg.description && (
+                    <p className="text-xs text-gray-700">
+                      <span className="text-[9px] font-mono text-gray-400 uppercase mr-1">Contents:</span>
+                      {pkg.description}
+                    </p>
+                  )}
                   <div className="grid grid-cols-3 gap-2 font-mono text-xs">
                     <div>
                       <span className="text-[9px] text-gray-400 uppercase block">Length</span>
-                      <strong>{pkg.lengthIn ? `${formatMeasurement(pkg.lengthIn)} in` : "—"}</strong>
+                      <strong>{pkg.lengthIn ? `${formatMeasurement(pkg.lengthIn)} ${dimUnit}` : "—"}</strong>
                     </div>
                     <div>
                       <span className="text-[9px] text-gray-400 uppercase block">Width</span>
-                      <strong>{pkg.widthIn ? `${formatMeasurement(pkg.widthIn)} in` : "—"}</strong>
+                      <strong>{pkg.widthIn ? `${formatMeasurement(pkg.widthIn)} ${dimUnit}` : "—"}</strong>
                     </div>
                     <div>
                       <span className="text-[9px] text-gray-400 uppercase block">Height</span>
-                      <strong>{pkg.heightIn ? `${formatMeasurement(pkg.heightIn)} in` : "—"}</strong>
+                      <strong>{pkg.heightIn ? `${formatMeasurement(pkg.heightIn)} ${dimUnit}` : "—"}</strong>
                     </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-gray-50 font-mono text-xs">
+                  <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-gray-50 font-mono text-xs">
                     <div>
-                      <span className="text-[9px] text-gray-400 uppercase block">Gross Weight</span>
+                      <span className="text-[9px] text-gray-400 uppercase block">Actual Wt</span>
                       <strong className="text-[#032B73]">
-                        {pkg.actualWeightLbs ? `${formatMeasurement(pkg.actualWeightLbs)} lbs` : "—"}
+                        {pkg.actualWeightLbs ? `${formatMeasurement(pkg.actualWeightLbs)} ${wtUnit}` : "—"}
                       </strong>
                     </div>
                     <div>
-                      <span className="text-[9px] text-gray-400 uppercase block">DIM Weight (÷{US_DIM_DIVISOR})</span>
+                      <span className="text-[9px] text-gray-400 uppercase block">DIM Wt</span>
                       <strong className="text-gray-600">
-                        {dimWt !== null ? `${formatMeasurement(dimWt)} lbs` : "—"}
+                        {dimRes !== null ? `${formatMeasurement(dimRes.value)} ${dimRes.unit}` : "—"}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-[9px] text-gray-400 uppercase block">Chargeable</span>
+                      <strong className="text-gray-900">
+                        {chgRes !== null ? `${formatMeasurement(chgRes.value)} ${chgRes.unit}` : "—"}
                       </strong>
                     </div>
                   </div>
@@ -666,22 +688,77 @@ export default function PackageDimensionsCard({
             </span>
             {calculateDimWeightFromForm(singleForm) !== null && (
               <span className="text-[10px] font-mono font-bold bg-slate-100 text-gray-700 border border-gray-200 px-2 py-0.5 rounded-full">
-                DIM Weight (÷{US_DIM_DIVISOR}):{" "}
-                {formatMeasurement(calculateDimWeightFromForm(singleForm)!)} lbs
+                DIM Weight (÷{singleForm.dimensionUnit === "cm" ? "5000" : US_DIM_DIVISOR}):{" "}
+                {formatMeasurement(calculateDimWeightFromForm(singleForm)!)}{" "}
+                {singleForm.dimensionUnit === "cm" ? "kg" : "lbs"}
               </span>
             )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="space-y-1 sm:col-span-1">
+              <label className="text-[10px] font-mono font-bold text-gray-600 uppercase block">
+                Description / Contents (Optional)
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. Apparel, dry foodstuffs..."
+                value={singleForm.description || ""}
+                onChange={(e) => {
+                  setValidationError(null);
+                  setSingleForm({ ...singleForm, description: e.target.value });
+                }}
+                className="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-[#032B73]"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[10px] font-mono font-bold text-gray-600 uppercase block">
+                Dimension Unit
+              </label>
+              <select
+                value={singleForm.dimensionUnit || "in"}
+                onChange={(e) =>
+                  setSingleForm({
+                    ...singleForm,
+                    dimensionUnit: e.target.value === "cm" ? "cm" : "in",
+                  })
+                }
+                className="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-xs sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#032B73]"
+              >
+                <option value="in">Inches (in)</option>
+                <option value="cm">Centimeters (cm)</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-[10px] font-mono font-bold text-gray-600 uppercase block">
+                Weight Unit
+              </label>
+              <select
+                value={singleForm.weightUnit || "lbs"}
+                onChange={(e) =>
+                  setSingleForm({
+                    ...singleForm,
+                    weightUnit: e.target.value === "kg" ? "kg" : "lbs",
+                  })
+                }
+                className="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-xs sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#032B73]"
+              >
+                <option value="lbs">Pounds (lbs)</option>
+                <option value="kg">Kilograms (kg)</option>
+              </select>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="space-y-1">
               <label className="text-[10px] font-mono font-bold text-gray-600 uppercase block">
-                Length (inches)
+                Length ({singleForm.dimensionUnit === "cm" ? "cm" : "inches"})
               </label>
               <input
                 type="number"
                 step="any"
                 min="0.01"
-                placeholder="e.g. 24"
+                placeholder={singleForm.dimensionUnit === "cm" ? "e.g. 60" : "e.g. 24"}
                 value={singleForm.lengthIn}
                 onChange={(e) => {
                   setValidationError(null);
@@ -693,13 +770,13 @@ export default function PackageDimensionsCard({
 
             <div className="space-y-1">
               <label className="text-[10px] font-mono font-bold text-gray-600 uppercase block">
-                Width (inches)
+                Width ({singleForm.dimensionUnit === "cm" ? "cm" : "inches"})
               </label>
               <input
                 type="number"
                 step="any"
                 min="0.01"
-                placeholder="e.g. 16"
+                placeholder={singleForm.dimensionUnit === "cm" ? "e.g. 40" : "e.g. 16"}
                 value={singleForm.widthIn}
                 onChange={(e) => {
                   setValidationError(null);
@@ -711,13 +788,13 @@ export default function PackageDimensionsCard({
 
             <div className="space-y-1">
               <label className="text-[10px] font-mono font-bold text-gray-600 uppercase block">
-                Height (inches)
+                Height ({singleForm.dimensionUnit === "cm" ? "cm" : "inches"})
               </label>
               <input
                 type="number"
                 step="any"
                 min="0.01"
-                placeholder="e.g. 15"
+                placeholder={singleForm.dimensionUnit === "cm" ? "e.g. 38" : "e.g. 15"}
                 value={singleForm.heightIn}
                 onChange={(e) => {
                   setValidationError(null);
@@ -729,13 +806,13 @@ export default function PackageDimensionsCard({
 
             <div className="space-y-1">
               <label className="text-[10px] font-mono font-bold text-[#032B73] uppercase block">
-                Actual Gross Weight (lbs)
+                Actual Weight ({singleForm.weightUnit === "kg" ? "kg" : "lbs"})
               </label>
               <input
                 type="number"
                 step="any"
                 min="0.01"
-                placeholder="e.g. 21"
+                placeholder={singleForm.weightUnit === "kg" ? "e.g. 9.5" : "e.g. 21"}
                 value={singleForm.actualWeightLbs}
                 onChange={(e) => {
                   setValidationError(null);
@@ -804,7 +881,8 @@ export default function PackageDimensionsCard({
                   <div className="flex items-center space-x-2">
                     {liveDim !== null && (
                       <span className="text-[10px] font-mono font-bold bg-slate-100 text-gray-600 border border-gray-200 px-2 py-0.5 rounded-full">
-                        DIM (÷{US_DIM_DIVISOR}): {formatMeasurement(liveDim)} lbs
+                        DIM (÷{form.dimensionUnit === "cm" ? "5000" : US_DIM_DIVISOR}): {formatMeasurement(liveDim)}{" "}
+                        {form.dimensionUnit === "cm" ? "kg" : "lbs"}
                       </span>
                     )}
                     {draftForms.length > 1 && (
@@ -820,20 +898,79 @@ export default function PackageDimensionsCard({
                   </div>
                 </div>
 
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor={`pkg-desc-${displayPkgNum}`}
+                      className="text-[10px] font-mono font-bold text-gray-600 uppercase block"
+                    >
+                      Description / Contents (Optional)
+                    </label>
+                    <input
+                      id={`pkg-desc-${displayPkgNum}`}
+                      type="text"
+                      placeholder="e.g. Apparel, cosmetics..."
+                      value={form.description || ""}
+                      onChange={(e) =>
+                        handleUpdateDraftField(idx, "description", e.target.value)
+                      }
+                      className="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-[#032B73]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor={`pkg-dim-unit-${displayPkgNum}`}
+                      className="text-[10px] font-mono font-bold text-gray-600 uppercase block"
+                    >
+                      Dimension Unit
+                    </label>
+                    <select
+                      id={`pkg-dim-unit-${displayPkgNum}`}
+                      value={form.dimensionUnit || "in"}
+                      onChange={(e) =>
+                        handleUpdateDraftField(idx, "dimensionUnit", e.target.value === "cm" ? "cm" : "in")
+                      }
+                      className="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-xs sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#032B73]"
+                    >
+                      <option value="in">Inches (in)</option>
+                      <option value="cm">Centimeters (cm)</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor={`pkg-wt-unit-${displayPkgNum}`}
+                      className="text-[10px] font-mono font-bold text-gray-600 uppercase block"
+                    >
+                      Weight Unit
+                    </label>
+                    <select
+                      id={`pkg-wt-unit-${displayPkgNum}`}
+                      value={form.weightUnit || "lbs"}
+                      onChange={(e) =>
+                        handleUpdateDraftField(idx, "weightUnit", e.target.value === "kg" ? "kg" : "lbs")
+                      }
+                      className="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-xs sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#032B73]"
+                    >
+                      <option value="lbs">Pounds (lbs)</option>
+                      <option value="kg">Kilograms (kg)</option>
+                    </select>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <div className="space-y-1">
                     <label
                       htmlFor={`pkg-length-${displayPkgNum}`}
                       className="text-[10px] font-mono font-bold text-gray-600 uppercase block"
                     >
-                      Length (inches)
+                      Length ({form.dimensionUnit === "cm" ? "cm" : "inches"})
                     </label>
                     <input
                       id={`pkg-length-${displayPkgNum}`}
                       type="number"
                       step="any"
                       min="0.01"
-                      placeholder="e.g. 24"
+                      placeholder={form.dimensionUnit === "cm" ? "e.g. 60" : "e.g. 24"}
                       value={form.lengthIn}
                       onChange={(e) =>
                         handleUpdateDraftField(idx, "lengthIn", e.target.value)
@@ -847,14 +984,14 @@ export default function PackageDimensionsCard({
                       htmlFor={`pkg-width-${displayPkgNum}`}
                       className="text-[10px] font-mono font-bold text-gray-600 uppercase block"
                     >
-                      Width (inches)
+                      Width ({form.dimensionUnit === "cm" ? "cm" : "inches"})
                     </label>
                     <input
                       id={`pkg-width-${displayPkgNum}`}
                       type="number"
                       step="any"
                       min="0.01"
-                      placeholder="e.g. 16"
+                      placeholder={form.dimensionUnit === "cm" ? "e.g. 40" : "e.g. 16"}
                       value={form.widthIn}
                       onChange={(e) =>
                         handleUpdateDraftField(idx, "widthIn", e.target.value)
@@ -868,14 +1005,14 @@ export default function PackageDimensionsCard({
                       htmlFor={`pkg-height-${displayPkgNum}`}
                       className="text-[10px] font-mono font-bold text-gray-600 uppercase block"
                     >
-                      Height (inches)
+                      Height ({form.dimensionUnit === "cm" ? "cm" : "inches"})
                     </label>
                     <input
                       id={`pkg-height-${displayPkgNum}`}
                       type="number"
                       step="any"
                       min="0.01"
-                      placeholder="e.g. 15"
+                      placeholder={form.dimensionUnit === "cm" ? "e.g. 38" : "e.g. 15"}
                       value={form.heightIn}
                       onChange={(e) =>
                         handleUpdateDraftField(idx, "heightIn", e.target.value)
@@ -889,14 +1026,14 @@ export default function PackageDimensionsCard({
                       htmlFor={`pkg-weight-${displayPkgNum}`}
                       className="text-[10px] font-mono font-bold text-[#032B73] uppercase block"
                     >
-                      Actual Gross Weight (lbs)
+                      Actual Weight ({form.weightUnit === "kg" ? "kg" : "lbs"})
                     </label>
                     <input
                       id={`pkg-weight-${displayPkgNum}`}
                       type="number"
                       step="any"
                       min="0.01"
-                      placeholder="e.g. 21"
+                      placeholder={form.weightUnit === "kg" ? "e.g. 9.5" : "e.g. 21"}
                       value={form.actualWeightLbs}
                       onChange={(e) =>
                         handleUpdateDraftField(

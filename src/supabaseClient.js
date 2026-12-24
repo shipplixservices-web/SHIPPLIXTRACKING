@@ -51,6 +51,7 @@ export const PUBLIC_SHIPMENT_COLUMNS = [
 export const mapDbShipmentToShipment = (dbShipment) => {
   if (!dbShipment) return null;
   return {
+    id: dbShipment.id,
     trackingNumber: dbShipment.tracking_number,
     referenceNumber: dbShipment.reference_number,
     senderName: dbShipment.sender_name,

@@ -10,6 +10,7 @@ export interface ReceiverAddressFormState {
   state: string;
   postalCode: string;
   country: string;
+  email: string;
 }
 
 export const US_STATES: string[] = [
@@ -51,6 +52,7 @@ export function createEmptyReceiverAddressForm(
     state: "",
     postalCode: "",
     country: defaultCountry,
+    email: "",
   };
 }
 
@@ -80,7 +82,8 @@ export function hasAnyAddressInput(form: ReceiverAddressFormState): boolean {
       form.additionalInfo.trim() ||
       form.city.trim() ||
       form.state.trim() ||
-      form.postalCode.trim()
+      form.postalCode.trim() ||
+      form.email.trim()
   );
 }
 
@@ -124,6 +127,7 @@ export function receiverAddressToForm(
     state: addr.state || "",
     postalCode: addr.postalCode || "",
     country: addr.country || defaultCountry,
+    email: addr.email || "",
   };
 }
 
@@ -168,6 +172,15 @@ export function validateReceiverAddressForm(
   const state = form.state.trim();
   const postalCode = form.postalCode.trim();
   const country = form.country.trim();
+  const email = (form.email || "").trim();
+
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return {
+      valid: false,
+      isEmpty: false,
+      error: "Enter a valid receiver email address or leave it blank.",
+    };
+  }
 
   if (!streetAddress) {
     return {
@@ -235,6 +248,7 @@ export function validateReceiverAddressForm(
         ? postalCode
         : postalCode.toUpperCase(),
       country,
+      ...(email ? { email } : {}),
       updatedAt: new Date().toISOString(),
     },
   };

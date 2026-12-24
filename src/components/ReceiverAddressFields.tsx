@@ -177,6 +177,25 @@ export default function ReceiverAddressFields({
           ))}
         </datalist>
       </div>
+
+      {/* Receiver Email (optional) */}
+      <div className="space-y-1 sm:col-span-2">
+        <label
+          htmlFor={`${idPrefix}-email`}
+          className="text-[10px] font-mono font-bold text-gray-600 uppercase block"
+        >
+          Receiver Email Address (Optional)
+        </label>
+        <input
+          id={`${idPrefix}-email`}
+          type="email"
+          disabled={disabled}
+          placeholder="e.g. receiver@example.com"
+          value={value.email || ""}
+          onChange={(e) => update("email", e.target.value)}
+          className="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-[#032B73]"
+        />
+      </div>
     </div>
   );
 }

@@ -62,10 +62,13 @@ export interface MilestoneHistoryEntry {
 export interface ShipmentPackageItem {
   id: string; // Stable unique identifier per carton under the AWB
   packageNumber: number; // Sequential 1, 2, 3...
-  lengthIn?: number; // inches (> 0)
-  widthIn?: number; // inches (> 0)
-  heightIn?: number; // inches (> 0)
-  actualWeightLbs?: number; // actual gross weight in lbs (> 0)
+  description?: string; // Optional package contents / description
+  lengthIn?: number; // Length (> 0) in dimensionUnit (default 'in')
+  widthIn?: number; // Width (> 0) in dimensionUnit (default 'in')
+  heightIn?: number; // Height (> 0) in dimensionUnit (default 'in')
+  dimensionUnit?: 'in' | 'cm'; // Defaults to 'in' for backward compatibility
+  actualWeightLbs?: number; // Actual gross weight (> 0) in weightUnit (default 'lbs')
+  weightUnit?: 'lbs' | 'kg'; // Defaults to 'lbs' for backward compatibility
   updatedAt?: string; // ISO timestamp
 }
 
@@ -80,6 +83,18 @@ export interface PackageDimensionsInfo {
   updatedAt?: string; // ISO timestamp
 }
 
+export interface SenderDetailsInfo {
+  phoneNumber?: string;
+  email?: string;
+  streetAddress?: string;
+  apartmentSuite?: string;
+  city?: string;
+  state?: string;
+  postalCode?: string;
+  country?: string;
+  updatedAt?: string; // ISO timestamp
+}
+
 export interface ReceiverAddressInfo {
   streetAddress: string;
   apartmentSuite?: string; // Optional apartment / suite / unit number
@@ -88,21 +103,24 @@ export interface ReceiverAddressInfo {
   state: string;
   postalCode: string; // ZIP / Postal Code
   country: string;
+  email?: string; // Optional receiver email address
   updatedAt?: string; // ISO timestamp
 }
 
 export interface NotificationEntry {
   id: string;
   timestamp: string; // ISO string
-  type: 'email' | 'whatsapp' | 'package_dimensions' | 'receiver_address';
+  type: 'email' | 'whatsapp' | 'package_dimensions' | 'receiver_address' | 'sender_details';
   recipient: string;
   milestoneName: string;
   status: 'sent' | 'pending' | 'failed';
   packageDimensions?: PackageDimensionsInfo;
   receiverAddress?: ReceiverAddressInfo;
+  senderDetails?: SenderDetailsInfo;
 }
 
 export interface Shipment {
+  id?: string | number; // Unique database primary key (admin views only)
   trackingNumber: string; // SPX-YYYYMMDD-XXXX
   referenceNumber: string;
   senderName: string;

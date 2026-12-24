@@ -6,21 +6,41 @@ import {
 
 export const PACKAGE_DIMENSIONS_RECORD_ID = "internal-package-dimensions";
 export const US_DIM_DIVISOR = 139;
+export const METRIC_DIM_DIVISOR = 5000;
+export const KG_TO_LBS = 2.20462;
 
 export interface PackageDimensionsFormState {
   id?: string;
+  description?: string;
   lengthIn: string;
   widthIn: string;
   heightIn: string;
+  dimensionUnit?: "in" | "cm";
   actualWeightLbs: string;
+  weightUnit?: "lbs" | "kg";
 }
 
 export const EMPTY_PACKAGE_DIMENSIONS_FORM: PackageDimensionsFormState = {
+  description: "",
   lengthIn: "",
   widthIn: "",
   heightIn: "",
+  dimensionUnit: "in",
   actualWeightLbs: "",
+  weightUnit: "lbs",
 };
+
+export interface DimWeightResult {
+  value: number;
+  unit: "lbs" | "kg";
+  divisor: number;
+}
+
+export interface ChargeableWeightResult {
+  value: number;
+  unit: "lbs" | "kg";
+  basis: "actual" | "dimensional";
+}
 
 export interface PackagesSummary {
   totalPackages: number;
@@ -49,10 +69,13 @@ export function createPackageItemId(): string {
 export function createEmptyPackageForm(): PackageDimensionsFormState {
   return {
     id: createPackageItemId(),
+    description: "",
     lengthIn: "",
     widthIn: "",
     heightIn: "",
+    dimensionUnit: "in",
     actualWeightLbs: "",
+    weightUnit: "lbs",
   };
 }
 
@@ -75,7 +98,9 @@ export function formatMeasurement(value?: number): string {
 export function hasAnyPackageValue(
   pkg: Partial<ShipmentPackageItem | PackageDimensionsInfo>
 ): boolean {
+  const hasDesc = "description" in pkg && typeof pkg.description === "string" && pkg.description.trim().length > 0;
   return (
+    hasDesc ||
     (typeof pkg.lengthIn === "number" && pkg.lengthIn > 0) ||
     (typeof pkg.widthIn === "number" && pkg.widthIn > 0) ||
     (typeof pkg.heightIn === "number" && pkg.heightIn > 0) ||
@@ -126,19 +151,94 @@ export function calculateDimWeightLbs(pkg: {
 }
 
 /**
+ * Unit-aware volumetric/dimensional weight calculation for a single package.
+ * - Inches (default / existing records): (L × W × H) ÷ 139 => lbs
+ * - Centimeters: (L × W × H) ÷ 5000 => kg
+ * Returns null if any of L, W, H is missing or non-positive. Never fabricates values.
+ */
+export function calculateDimWeightForPackage(pkg: {
+  lengthIn?: number;
+  widthIn?: number;
+  heightIn?: number;
+  dimensionUnit?: "in" | "cm";
+}): DimWeightResult | null {
+  const { lengthIn, widthIn, heightIn, dimensionUnit = "in" } = pkg;
+  if (
+    typeof lengthIn !== "number" ||
+    !Number.isFinite(lengthIn) ||
+    lengthIn <= 0 ||
+    typeof widthIn !== "number" ||
+    !Number.isFinite(widthIn) ||
+    widthIn <= 0 ||
+    typeof heightIn !== "number" ||
+    !Number.isFinite(heightIn) ||
+    heightIn <= 0
+  ) {
+    return null;
+  }
+  const divisor = dimensionUnit === "cm" ? METRIC_DIM_DIVISOR : US_DIM_DIVISOR;
+  const unit: "lbs" | "kg" = dimensionUnit === "cm" ? "kg" : "lbs";
+  return {
+    value: parseFloat(((lengthIn * widthIn * heightIn) / divisor).toFixed(2)),
+    unit,
+    divisor,
+  };
+}
+
+/**
+ * Computes chargeable weight strictly when BOTH actual weight and complete
+ * dimensions are recorded. Never invents or assumes missing measurements.
+ */
+export function calculateChargeableWeightForPackage(pkg: {
+  lengthIn?: number;
+  widthIn?: number;
+  heightIn?: number;
+  dimensionUnit?: "in" | "cm";
+  actualWeightLbs?: number;
+  weightUnit?: "lbs" | "kg";
+}): ChargeableWeightResult | null {
+  const { actualWeightLbs, weightUnit = "lbs" } = pkg;
+  if (
+    typeof actualWeightLbs !== "number" ||
+    !Number.isFinite(actualWeightLbs) ||
+    actualWeightLbs <= 0
+  ) {
+    return null;
+  }
+  const dim = calculateDimWeightForPackage(pkg);
+  if (!dim) return null;
+
+  let dimInActualUnit = dim.value;
+  if (dim.unit !== weightUnit) {
+    dimInActualUnit =
+      dim.unit === "kg" && weightUnit === "lbs"
+        ? parseFloat((dim.value * KG_TO_LBS).toFixed(2))
+        : parseFloat((dim.value / KG_TO_LBS).toFixed(2));
+  }
+
+  if (dimInActualUnit > actualWeightLbs) {
+    return { value: dimInActualUnit, unit: weightUnit, basis: "dimensional" };
+  }
+  return {
+    value: parseFloat(actualWeightLbs.toFixed(2)),
+    unit: weightUnit,
+    basis: "actual",
+  };
+}
+
+/**
  * Calculates live dimensional weight preview directly from string form fields.
  */
 export function calculateDimWeightFromForm(
   form: PackageDimensionsFormState
 ): number | null {
-  const l = Number(form.lengthIn.trim());
-  const w = Number(form.widthIn.trim());
-  const h = Number(form.heightIn.trim());
-  return calculateDimWeightLbs({
-    lengthIn: Number.isFinite(l) ? l : undefined,
-    widthIn: Number.isFinite(w) ? w : undefined,
-    heightIn: Number.isFinite(h) ? h : undefined,
+  const dim = calculateDimWeightForPackage({
+    lengthIn: Number.isFinite(Number(form.lengthIn.trim())) ? Number(form.lengthIn.trim()) : undefined,
+    widthIn: Number.isFinite(Number(form.widthIn.trim())) ? Number(form.widthIn.trim()) : undefined,
+    heightIn: Number.isFinite(Number(form.heightIn.trim())) ? Number(form.heightIn.trim()) : undefined,
+    dimensionUnit: form.dimensionUnit || "in",
   });
+  return dim ? dim.value : null;
 }
 
 /**
@@ -304,10 +404,13 @@ export function packageDimensionsToForm(
   if (!info) return createEmptyPackageForm();
   return {
     id: ("id" in info && info.id) ? info.id : createPackageItemId(),
+    description: ("description" in info && info.description) ? info.description : "",
     lengthIn: formatMeasurement(info.lengthIn),
     widthIn: formatMeasurement(info.widthIn),
     heightIn: formatMeasurement(info.heightIn),
+    dimensionUnit: ("dimensionUnit" in info && info.dimensionUnit === "cm") ? "cm" : "in",
     actualWeightLbs: formatMeasurement(info.actualWeightLbs),
+    weightUnit: ("weightUnit" in info && info.weightUnit === "kg") ? "kg" : "lbs",
   };
 }
 
@@ -348,23 +451,29 @@ export function validateSinglePackageForm(
     return { value: parseFloat(num.toFixed(2)) };
   };
 
-  const l = parseField(form.lengthIn, "Length (inches)");
+  const dimUnit: "in" | "cm" = form.dimensionUnit === "cm" ? "cm" : "in";
+  const weightUnit: "lbs" | "kg" = form.weightUnit === "kg" ? "kg" : "lbs";
+  const description = (form.description || "").trim();
+  const dimLabel = dimUnit === "cm" ? "cm" : "inches";
+
+  const l = parseField(form.lengthIn, `Length (${dimLabel})`);
   if (l.error) return { valid: false, isEmpty: false, error: l.error };
 
-  const w = parseField(form.widthIn, "Width (inches)");
+  const w = parseField(form.widthIn, `Width (${dimLabel})`);
   if (w.error) return { valid: false, isEmpty: false, error: w.error };
 
-  const h = parseField(form.heightIn, "Height (inches)");
+  const h = parseField(form.heightIn, `Height (${dimLabel})`);
   if (h.error) return { valid: false, isEmpty: false, error: h.error };
 
-  const wt = parseField(form.actualWeightLbs, "Actual Gross Weight (lbs)");
+  const wt = parseField(form.actualWeightLbs, `Actual Gross Weight (${weightUnit})`);
   if (wt.error) return { valid: false, isEmpty: false, error: wt.error };
 
   const isEmpty =
     l.value === undefined &&
     w.value === undefined &&
     h.value === undefined &&
-    wt.value === undefined;
+    wt.value === undefined &&
+    !description;
 
   if (isEmpty) {
     return { valid: true, isEmpty: true };
@@ -375,10 +484,13 @@ export function validateSinglePackageForm(
     isEmpty: false,
     data: {
       id: form.id || createPackageItemId(),
+      ...(description ? { description } : {}),
       ...(l.value !== undefined ? { lengthIn: l.value } : {}),
       ...(w.value !== undefined ? { widthIn: w.value } : {}),
       ...(h.value !== undefined ? { heightIn: h.value } : {}),
+      ...(dimUnit === "cm" ? { dimensionUnit: "cm" } : { dimensionUnit: "in" }),
       ...(wt.value !== undefined ? { actualWeightLbs: wt.value } : {}),
+      ...(weightUnit === "kg" ? { weightUnit: "kg" } : { weightUnit: "lbs" }),
       updatedAt: new Date().toISOString(),
     },
   };
@@ -460,19 +572,21 @@ export function formatPackageDimensionsSummary(
   const w = formatMeasurement(info.widthIn);
   const h = formatMeasurement(info.heightIn);
   const wt = formatMeasurement(info.actualWeightLbs);
+  const dimUnit = "dimensionUnit" in info && info.dimensionUnit === "cm" ? "cm" : "in";
+  const weightUnit = "weightUnit" in info && info.weightUnit === "kg" ? "kg" : "lbs";
 
   if (l && w && h) {
-    parts.push(`${l}×${w}×${h} in`);
+    parts.push(`${l}×${w}×${h} ${dimUnit}`);
   } else {
     const partial: string[] = [];
-    if (l) partial.push(`L:${l}"`);
-    if (w) partial.push(`W:${w}"`);
-    if (h) partial.push(`H:${h}"`);
+    if (l) partial.push(`L:${l}${dimUnit}`);
+    if (w) partial.push(`W:${w}${dimUnit}`);
+    if (h) partial.push(`H:${h}${dimUnit}`);
     if (partial.length > 0) parts.push(partial.join(" "));
   }
 
   if (wt) {
-    parts.push(`${wt} lbs`);
+    parts.push(`${wt} ${weightUnit}`);
   }
 
   return parts.join(" • ");

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { 
   Shield, Key, LayoutDashboard, Plus, Eye, Edit2, Trash2, Pause, Play, Download, Search, 
-  MapPin, Scale, Package, Calendar, RefreshCw, Send, AlertCircle, AlertTriangle, CheckCircle2, Sliders, Database, Save, LogOut, Truck, Ruler, Plane, Users, ExternalLink, Printer, FileSpreadsheet, FileText, ChevronDown, Eraser
+  MapPin, Scale, Package, Calendar, RefreshCw, Send, AlertCircle, AlertTriangle, CheckCircle2, Sliders, Database, Save, LogOut, Truck, Ruler, Plane, Users, ExternalLink, Printer, FileSpreadsheet, FileText, ChevronDown, Eraser, Tag, ClipboardList, UserCheck
 } from "lucide-react";
 import {
   Shipment,
@@ -14,13 +14,16 @@ import {
   ShipmentPackageItem,
   InternationalFlightInfo,
   ReceiverAddressInfo,
+  SenderDetailsInfo,
 } from "../types.js";
 import ShipplixLogo from "./ShipplixLogo.tsx";
 import PackageDimensionsCard from "./PackageDimensionsCard.tsx";
 import InternationalFlightCard, { SaveInternationalFlightOptions } from "./InternationalFlightCard.tsx";
 import ReceiverAddressCard from "./ReceiverAddressCard.tsx";
 import ReceiverAddressFields from "./ReceiverAddressFields.tsx";
-import SelectedShipmentsPrintModal from "./SelectedShipmentsPrintModal.tsx";
+import SenderDetailsCard from "./SenderDetailsCard.tsx";
+import SenderDetailsFields from "./SenderDetailsFields.tsx";
+import ShipmentPrintSuite, { PrintSuiteMode } from "./ShipmentPrintSuite.tsx";
 import { supabase, mapDbShipmentToShipment } from "../supabaseClient.js";
 import {
   exportSelectedShipmentsToCsv,
@@ -28,7 +31,17 @@ import {
   formatSelectionCountLabel,
   getSelectedShipmentsInOrder,
   getSelectionState,
+  getShipmentSelectionKey,
 } from "../utils/shipmentExport.ts";
+import {
+  SenderDetailsFormState,
+  createEmptySenderDetailsForm,
+  getSenderDetails,
+  removeSenderDetailsFromNotifications,
+  senderDetailsToForm,
+  upsertSenderDetailsInNotifications,
+  validateSenderDetailsForm,
+} from "../utils/senderDetails.ts";
 import {
   CARRIER_OPTIONS,
   getDisplayCarrierName,
@@ -300,12 +313,13 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
   // Selection states (active milestone control shipment)
   const [selectedShipment, setSelectedShipment] = useState<Shipment | null>(null);
 
-  // Selective multi-record export & print states (independent of selectedShipment)
+  // Selective multi-record export & print states (keyed by unique database ID, independent of selectedShipment)
   const [selectedTrackingNumbers, setSelectedTrackingNumbers] = useState<Set<string>>(
     () => new Set()
   );
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
+  const [printSuiteMode, setPrintSuiteMode] = useState<PrintSuiteMode>("labels");
   const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const systemMessageTimerRef = useRef<number | null>(null);
@@ -353,6 +367,17 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
   const [editAddrError, setEditAddrError] = useState<string | null>(null);
   const [editAddrCleared, setEditAddrCleared] = useState(false);
 
+  // Sender Contact & Address state (Create Booking & Quick Edit Modal)
+  const [newSenderForm, setNewSenderForm] = useState<SenderDetailsFormState>(() =>
+    createEmptySenderDetailsForm("Nigeria")
+  );
+  const [newSenderError, setNewSenderError] = useState<string | null>(null);
+  const [editSenderForm, setEditSenderForm] = useState<SenderDetailsFormState>(() =>
+    createEmptySenderDetailsForm("Nigeria")
+  );
+  const [editSenderError, setEditSenderError] = useState<string | null>(null);
+  const [editSenderCleared, setEditSenderCleared] = useState(false);
+
   const openEditShipment = (sh: Shipment) => {
     setEditingShipment(sh);
     const saved = getShipmentPackages(sh.notifications);
@@ -367,6 +392,11 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
     );
     setEditAddrError(null);
     setEditAddrCleared(false);
+    setEditSenderForm(
+      senderDetailsToForm(getSenderDetails(sh.notifications), sh.originCountry || "Nigeria")
+    );
+    setEditSenderError(null);
+    setEditSenderCleared(false);
   };
 
   const closeEditShipment = () => {
@@ -377,6 +407,9 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
     setEditAddrForm(createEmptyReceiverAddressForm("United States"));
     setEditAddrError(null);
     setEditAddrCleared(false);
+    setEditSenderForm(createEmptySenderDetailsForm("Nigeria"));
+    setEditSenderError(null);
+    setEditSenderCleared(false);
   };
 
   // Milestone Update state
@@ -687,6 +720,16 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
       }
       setNewAddrError(null);
 
+      // Validate optional Sender Contact & Address Details entered during booking
+      const senderValidation = validateSenderDetailsForm(newSenderForm);
+      if (!senderValidation.valid) {
+        const msg = senderValidation.error || "Please check sender contact details.";
+        setNewSenderError(msg);
+        showSystemMessage("error", msg);
+        return;
+      }
+      setNewSenderError(null);
+
       let initialNotifs: any[] = [
         {
           id: `notif-email-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -710,6 +753,13 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
         initialNotifs = upsertReceiverAddressInNotifications(
           initialNotifs,
           addrValidation.data
+        );
+      }
+
+      if (!senderValidation.isEmpty && senderValidation.data) {
+        initialNotifs = upsertSenderDetailsInNotifications(
+          initialNotifs,
+          senderValidation.data
         );
       }
 
@@ -780,6 +830,8 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
       });
       setNewAddrForm(createEmptyReceiverAddressForm("United States"));
       setNewAddrError(null);
+      setNewSenderForm(createEmptySenderDetailsForm("Nigeria"));
+      setNewSenderError(null);
       fetchDashboardData();
       setActiveTab("fleet");
     } catch (err: any) {
@@ -843,6 +895,28 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
       );
     } else if (addrValidation.isEmpty && (editAddrCleared || Boolean(existingAddr))) {
       updatedNotifications = removeReceiverAddressFromNotifications(
+        updatedNotifications
+      );
+    }
+
+    // Validate optional Sender Contact & Address Details in Quick Edit modal
+    const senderValidation = validateSenderDetailsForm(editSenderForm);
+    if (!senderValidation.valid) {
+      const msg = senderValidation.error || "Please check sender contact details.";
+      setEditSenderError(msg);
+      showSystemMessage("error", msg);
+      return;
+    }
+    setEditSenderError(null);
+
+    const existingSender = getSenderDetails(editingShipment.notifications);
+    if (!senderValidation.isEmpty && senderValidation.data) {
+      updatedNotifications = upsertSenderDetailsInNotifications(
+        updatedNotifications,
+        senderValidation.data
+      );
+    } else if (senderValidation.isEmpty && (editSenderCleared || Boolean(existingSender))) {
+      updatedNotifications = removeSenderDetailsFromNotifications(
         updatedNotifications
       );
     }
@@ -1198,6 +1272,84 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
     }
   };
 
+  // Save or update private admin-only sender contact & address details inside notifications JSONB
+  const handleSaveSenderDetails = async (details: SenderDetailsInfo): Promise<boolean> => {
+    if (!selectedShipment) return false;
+    setActionLoading("sender-save");
+    try {
+      const hadExisting = Boolean(getSenderDetails(selectedShipment.notifications));
+      const updatedNotifications = upsertSenderDetailsInNotifications(
+        selectedShipment.notifications,
+        details
+      );
+
+      const { data, error } = await supabase
+        .from("shipments")
+        .update({ notifications: updatedNotifications })
+        .eq("tracking_number", selectedShipment.trackingNumber)
+        .select();
+
+      if (error) {
+        showSystemMessage("error", error.message || "Failed to save sender details.");
+        return false;
+      }
+
+      if (data && data[0]) {
+        const mapped = mapDbShipmentToShipment(data[0]);
+        setSelectedShipment(mapped);
+        showSystemMessage(
+          "success",
+          hadExisting
+            ? `Sender details updated for ${selectedShipment.trackingNumber}.`
+            : `Sender details saved for ${selectedShipment.trackingNumber}.`
+        );
+        fetchDashboardData();
+        return true;
+      }
+      return false;
+    } catch {
+      showSystemMessage("error", "Network error saving sender details.");
+      return false;
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const handleRemoveSenderDetails = async (): Promise<boolean> => {
+    if (!selectedShipment) return false;
+    setActionLoading("sender-remove");
+    try {
+      const updatedNotifications = removeSenderDetailsFromNotifications(
+        selectedShipment.notifications
+      );
+
+      const { data, error } = await supabase
+        .from("shipments")
+        .update({ notifications: updatedNotifications })
+        .eq("tracking_number", selectedShipment.trackingNumber)
+        .select();
+
+      if (error) {
+        showSystemMessage("error", error.message || "Failed to remove sender details.");
+        return false;
+      }
+
+      if (data && data[0]) {
+        const mapped = mapDbShipmentToShipment(data[0]);
+        setSelectedShipment(mapped);
+        showSystemMessage("success", `Sender details removed from ${selectedShipment.trackingNumber}.`);
+        fetchDashboardData();
+        return true;
+      }
+      return false;
+    } catch {
+      showSystemMessage("error", "Network error removing sender details.");
+      return false;
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
   // Save or update international airline & MAWB details (optionally across multiple consolidated AWBs)
   // WITHOUT automatically changing any Shipplix milestone status
   const handleSaveInternationalFlight = async (
@@ -1462,10 +1614,12 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
       if (selectedShipment?.trackingNumber === trackingNumber) {
         setSelectedShipment(null);
       }
+      const deletedShipment = shipments.find((s) => s.trackingNumber === trackingNumber);
+      const deletedKey = deletedShipment ? getShipmentSelectionKey(deletedShipment) : `trk:${trackingNumber}`;
       setSelectedTrackingNumbers((prev) => {
-        if (!prev.has(trackingNumber)) return prev;
+        if (!prev.has(deletedKey)) return prev;
         const next = new Set(prev);
-        next.delete(trackingNumber);
+        next.delete(deletedKey);
         return next;
       });
       fetchDashboardData();
@@ -1605,9 +1759,9 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
     return matchesSearch && matchesDest && matchesService && matchesStatus;
   });
 
-  // Selective multi-record export & print derived state
-  const visibleTrackingIds = filteredShipments.map((s) => s.trackingNumber);
-  const selectionState = getSelectionState(visibleTrackingIds, selectedTrackingNumbers);
+  // Selective multi-record export & print derived state (keyed by DB primary key)
+  const visibleSelectionKeys = filteredShipments.map((s) => getShipmentSelectionKey(s));
+  const selectionState = getSelectionState(visibleSelectionKeys, selectedTrackingNumbers);
   const selectedRecordsForExport = useMemo(
     () => getSelectedShipmentsInOrder(shipments, selectedTrackingNumbers),
     [shipments, selectedTrackingNumbers]
@@ -1639,16 +1793,16 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
     };
   }, [exportMenuOpen]);
 
-  // Prune tracking numbers from selection only if a shipment no longer exists after reload
+  // Prune selection keys only if a shipment no longer exists after reload
   useEffect(() => {
     if (loading || shipments.length === 0) return;
-    const validIds = new Set(shipments.map((s) => s.trackingNumber));
+    const validKeys = new Set(shipments.map((s) => getShipmentSelectionKey(s)));
     setSelectedTrackingNumbers((prev) => {
       let changed = false;
       const next = new Set<string>();
-      prev.forEach((id) => {
-        if (validIds.has(id)) {
-          next.add(id);
+      prev.forEach((key) => {
+        if (validKeys.has(key)) {
+          next.add(key);
         } else {
           changed = true;
         }
@@ -1657,29 +1811,30 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
     });
   }, [shipments, loading]);
 
-  const toggleShipmentSelection = (trackingNumber: string) => {
+  const toggleShipmentSelection = (shipment: Shipment) => {
+    const key = getShipmentSelectionKey(shipment);
     setSelectedTrackingNumbers((prev) => {
       const next = new Set(prev);
-      if (next.has(trackingNumber)) {
-        next.delete(trackingNumber);
+      if (next.has(key)) {
+        next.delete(key);
       } else {
-        next.add(trackingNumber);
+        next.add(key);
       }
       return next;
     });
   };
 
   const toggleSelectAllVisible = () => {
-    if (visibleTrackingIds.length === 0) return;
+    if (visibleSelectionKeys.length === 0) return;
     setSelectedTrackingNumbers((prev) => {
       const next = new Set(prev);
       if (selectionState.allVisibleSelected) {
-        for (const id of visibleTrackingIds) {
-          next.delete(id);
+        for (const key of visibleSelectionKeys) {
+          next.delete(key);
         }
       } else {
-        for (const id of visibleTrackingIds) {
-          next.add(id);
+        for (const key of visibleSelectionKeys) {
+          next.add(key);
         }
       }
       return next;
@@ -1737,7 +1892,7 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
     }
   };
 
-  const handlePrintSelected = () => {
+  const handleOpenPrintSuite = (mode: PrintSuiteMode) => {
     if (!isAuthenticated) {
       showSystemMessage("error", "Administrator authentication required to print shipment records.");
       return;
@@ -1750,6 +1905,7 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
       return;
     }
     setExportMenuOpen(false);
+    setPrintSuiteMode(mode);
     setPrintPreviewOpen(true);
   };
 
@@ -2143,7 +2299,52 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {/* Export Selected Dropdown */}
+              {/* OPTION 1: Print Selected Labels */}
+              <button
+                id="btn-print-selected-labels"
+                type="button"
+                onClick={() => handleOpenPrintSuite("labels")}
+                className={`px-3 py-2 rounded-lg text-xs font-bold transition-all flex items-center space-x-1.5 shadow-sm border ${
+                  selectionState.selectedCount > 0
+                    ? "bg-[#FFD700] hover:bg-yellow-400 text-[#032B73] border-[#FFD700]"
+                    : "bg-white hover:bg-slate-50 text-gray-600 border-gray-300"
+                }`}
+              >
+                <Tag className="h-3.5 w-3.5" />
+                <span>Print Selected Labels</span>
+              </button>
+
+              {/* OPTION 2: Print Selected Shipment Documents */}
+              <button
+                id="btn-print-selected-documents"
+                type="button"
+                onClick={() => handleOpenPrintSuite("documents")}
+                className={`px-3 py-2 rounded-lg text-xs font-bold transition-all flex items-center space-x-1.5 shadow-sm border ${
+                  selectionState.selectedCount > 0
+                    ? "bg-[#032B73] hover:bg-blue-900 text-white border-[#032B73]"
+                    : "bg-white hover:bg-slate-50 text-gray-600 border-gray-300"
+                }`}
+              >
+                <FileText className="h-3.5 w-3.5" />
+                <span>Print Selected Documents</span>
+              </button>
+
+              {/* OPTION 3: Print Selected Manifest */}
+              <button
+                id="btn-print-selected-manifest"
+                type="button"
+                onClick={() => handleOpenPrintSuite("manifest")}
+                className={`px-3 py-2 rounded-lg text-xs font-bold transition-all flex items-center space-x-1.5 shadow-sm border ${
+                  selectionState.selectedCount > 0
+                    ? "bg-slate-800 hover:bg-slate-900 text-white border-slate-800"
+                    : "bg-white hover:bg-slate-50 text-gray-600 border-gray-300"
+                }`}
+              >
+                <ClipboardList className="h-3.5 w-3.5" />
+                <span>Print Selected Manifest</span>
+              </button>
+
+              {/* Export Selected Dropdown (CSV & Excel) */}
               <div className="relative" ref={exportMenuRef}>
                 <button
                   id="btn-export-selected"
@@ -2151,13 +2352,13 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
                   aria-haspopup="menu"
                   aria-expanded={exportMenuOpen}
                   onClick={handleToggleExportMenu}
-                  className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center space-x-1.5 shadow-sm border ${
+                  className={`px-3 py-2 rounded-lg text-xs font-bold transition-all flex items-center space-x-1.5 shadow-sm border ${
                     selectionState.selectedCount > 0
-                      ? "bg-[#032B73] hover:bg-blue-900 text-white border-[#032B73]"
+                      ? "bg-emerald-700 hover:bg-emerald-800 text-white border-emerald-700"
                       : "bg-white hover:bg-slate-50 text-gray-600 border-gray-300"
                   }`}
                 >
-                  <Download className="h-4 w-4" />
+                  <Download className="h-3.5 w-3.5" />
                   <span>Export Selected</span>
                   <ChevronDown className="h-3.5 w-3.5 opacity-80" />
                 </button>
@@ -2166,7 +2367,7 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
                   <div
                     role="menu"
                     aria-label="Export selected shipment format"
-                    className="absolute right-0 mt-1.5 w-52 bg-white rounded-xl border border-gray-200 shadow-xl py-1.5 z-30 animate-[fadeIn_0.15s_ease-out]"
+                    className="absolute right-0 mt-1.5 w-56 bg-white rounded-xl border border-gray-200 shadow-xl py-1.5 z-30 animate-[fadeIn_0.15s_ease-out]"
                   >
                     <p className="px-3 py-1 text-[10px] font-mono font-bold uppercase text-gray-400 border-b border-gray-100">
                       {selectionState.selectedCount}{" "}
@@ -2181,9 +2382,9 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
                     >
                       <FileText className="h-4 w-4 text-emerald-600 shrink-0" />
                       <div>
-                        <span className="block font-bold">Export as CSV</span>
+                        <span className="block font-bold">Export Selected to CSV</span>
                         <span className="block text-[10px] text-gray-400 font-mono">
-                          Comma-separated (.csv)
+                          Complete fields (.csv)
                         </span>
                       </div>
                     </button>
@@ -2196,30 +2397,15 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
                     >
                       <FileSpreadsheet className="h-4 w-4 text-emerald-700 shrink-0" />
                       <div>
-                        <span className="block font-bold">Export as Excel</span>
+                        <span className="block font-bold">Export Selected to Excel</span>
                         <span className="block text-[10px] text-gray-400 font-mono">
-                          Workbook (.xlsx)
+                          2-sheet workbook (.xlsx)
                         </span>
                       </div>
                     </button>
                   </div>
                 )}
               </div>
-
-              {/* Print Selected Button */}
-              <button
-                id="btn-print-selected"
-                type="button"
-                onClick={handlePrintSelected}
-                className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center space-x-1.5 shadow-sm border ${
-                  selectionState.selectedCount > 0
-                    ? "bg-[#FFD700] hover:bg-yellow-400 text-[#032B73] border-[#FFD700]"
-                    : "bg-white hover:bg-slate-50 text-gray-600 border-gray-300"
-                }`}
-              >
-                <Printer className="h-4 w-4" />
-                <span>Print Selected</span>
-              </button>
             </div>
           </div>
 
@@ -2262,10 +2448,11 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
                   {filteredShipments.length > 0 ? (
                     filteredShipments.map((s) => {
                       const isSel = selectedShipment?.trackingNumber === s.trackingNumber;
-                      const isChecked = selectedTrackingNumbers.has(s.trackingNumber);
+                      const selKey = getShipmentSelectionKey(s);
+                      const isChecked = selectedTrackingNumbers.has(selKey);
                       return (
                         <tr 
-                          key={s.trackingNumber}
+                          key={selKey}
                           aria-selected={isChecked}
                           className={`transition-colors ${
                             isChecked
@@ -2285,7 +2472,7 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
                                 id={`checkbox-select-${s.trackingNumber}`}
                                 type="checkbox"
                                 checked={isChecked}
-                                onChange={() => toggleShipmentSelection(s.trackingNumber)}
+                                onChange={() => toggleShipmentSelection(s)}
                                 aria-label={`Select shipment ${s.trackingNumber}`}
                                 className="h-4 w-4 rounded border-gray-300 text-[#032B73] accent-[#032B73] focus:ring-2 focus:ring-[#032B73]/30 cursor-pointer"
                               />
@@ -2886,6 +3073,47 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
                     />
                   </div>
 
+                  {/* Admin-Only Sender Contact & Address Details */}
+                  <div className="p-4 rounded-xl bg-slate-50 border border-gray-200 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-black uppercase tracking-wider text-[#032B73] flex items-center space-x-1.5">
+                        <UserCheck className="h-4 w-4" />
+                        <span>Sender Contact &amp; Address (Optional)</span>
+                      </span>
+                      {(Boolean(getSenderDetails(editingShipment.notifications)) ||
+                        Boolean(editSenderForm.phoneNumber || editSenderForm.email || editSenderForm.streetAddress)) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditSenderForm(createEmptySenderDetailsForm(editingShipment.originCountry || "Nigeria"));
+                            setEditSenderError(null);
+                            setEditSenderCleared(true);
+                          }}
+                          className="text-[10px] font-bold text-red-600 hover:underline"
+                        >
+                          Clear Sender Info
+                        </button>
+                      )}
+                    </div>
+
+                    {editSenderError && (
+                      <div className="bg-red-50 border-l-4 border-red-500 rounded px-3 py-2 text-xs text-red-700 flex items-center space-x-1.5">
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                        <span>{editSenderError}</span>
+                      </div>
+                    )}
+
+                    <SenderDetailsFields
+                      idPrefix="edit"
+                      value={editSenderForm}
+                      onChange={(next) => {
+                        setEditSenderError(null);
+                        setEditSenderCleared(false);
+                        setEditSenderForm(next);
+                      }}
+                    />
+                  </div>
+
                   <div className="flex justify-end space-x-2 pt-4 border-t border-gray-100">
                     <button
                       type="button"
@@ -3157,6 +3385,35 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
                 onChange={(next) => {
                   setNewAddrError(null);
                   setNewAddrForm(next);
+                }}
+              />
+            </div>
+
+            {/* Optional Sender Contact & Address Details */}
+            <div className="p-4 rounded-xl bg-slate-50 border border-gray-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-black uppercase tracking-wider text-[#032B73] flex items-center space-x-1.5">
+                  <UserCheck className="h-4 w-4" />
+                  <span>Sender Contact &amp; Address (Optional)</span>
+                </span>
+                <span className="text-[10px] font-mono font-bold text-[#032B73] bg-white border border-gray-200 px-2 py-0.5 rounded-full">
+                  Admin Only
+                </span>
+              </div>
+
+              {newSenderError && (
+                <div className="bg-red-50 border-l-4 border-red-500 rounded px-3 py-2 text-xs text-red-700 flex items-center space-x-1.5">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                  <span>{newSenderError}</span>
+                </div>
+              )}
+
+              <SenderDetailsFields
+                idPrefix="new"
+                value={newSenderForm}
+                onChange={(next) => {
+                  setNewSenderError(null);
+                  setNewSenderForm(next);
                 }}
               />
             </div>
@@ -3676,6 +3933,20 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
               onRemove={handleRemoveReceiverAddress}
             />
           </div>
+
+          {/* Admin-Only Sender Contact & Address Details */}
+          <div className="pt-6 border-t border-gray-100">
+            <SenderDetailsCard
+              trackingNumber={selectedShipment.trackingNumber}
+              senderName={selectedShipment.senderName}
+              originCountry={selectedShipment.originCountry}
+              savedDetails={getSenderDetails(selectedShipment.notifications)}
+              saving={actionLoading === "sender-save"}
+              removing={actionLoading === "sender-remove"}
+              onSave={handleSaveSenderDetails}
+              onRemove={handleRemoveSenderDetails}
+            />
+          </div>
         </div>
       )}
 
@@ -3907,11 +4178,13 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
         </div>
       )}
 
-      {/* Printable Selected Shipments Manifest Modal (direct child for clean @media print isolation) */}
+      {/* Printable Shipment Labels, Full Documents & Consolidated Manifest Suite */}
       {isAuthenticated && printPreviewOpen && selectedRecordsForExport.length > 0 && (
-        <SelectedShipmentsPrintModal
+        <ShipmentPrintSuite
+          mode={printSuiteMode}
           shipments={selectedRecordsForExport}
           adminEmail={adminUser?.email}
+          onModeChange={setPrintSuiteMode}
           onClose={() => setPrintPreviewOpen(false)}
           onClearSelection={handleClearSelection}
         />

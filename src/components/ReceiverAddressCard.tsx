@@ -186,6 +186,15 @@ export default function ReceiverAddressCard({
               </span>
             </p>
 
+            {savedAddress.email && (
+              <p className="flex justify-between sm:justify-start sm:gap-2 sm:col-span-2">
+                <span className="text-gray-500 font-semibold shrink-0">Email:</span>
+                <span id="addr-view-email" className="text-gray-900 break-all text-right sm:text-left">
+                  {savedAddress.email}
+                </span>
+              </p>
+            )}
+
             <p className="flex justify-between sm:justify-start sm:gap-2 sm:col-span-2">
               <span className="text-gray-500 font-semibold shrink-0">Street Address:</span>
               <span id="addr-view-street" className="font-bold text-gray-900 break-words text-right sm:text-left">
