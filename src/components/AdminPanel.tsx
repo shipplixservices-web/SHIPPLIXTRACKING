@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { 
   Shield, Key, LayoutDashboard, Plus, Eye, Edit2, Trash2, Pause, Play, Download, Search, 
-  MapPin, Scale, Package, Calendar, RefreshCw, Send, AlertCircle, CheckCircle2, Sliders, Database, Save, LogOut, Truck, Ruler, Plane, Users, ExternalLink
+  MapPin, Scale, Package, Calendar, RefreshCw, Send, AlertCircle, AlertTriangle, CheckCircle2, Sliders, Database, Save, LogOut, Truck, Ruler, Plane, Users, ExternalLink, Printer, FileSpreadsheet, FileText, ChevronDown, Eraser
 } from "lucide-react";
 import {
   Shipment,
@@ -20,7 +20,15 @@ import PackageDimensionsCard from "./PackageDimensionsCard.tsx";
 import InternationalFlightCard, { SaveInternationalFlightOptions } from "./InternationalFlightCard.tsx";
 import ReceiverAddressCard from "./ReceiverAddressCard.tsx";
 import ReceiverAddressFields from "./ReceiverAddressFields.tsx";
+import SelectedShipmentsPrintModal from "./SelectedShipmentsPrintModal.tsx";
 import { supabase, mapDbShipmentToShipment } from "../supabaseClient.js";
+import {
+  exportSelectedShipmentsToCsv,
+  exportSelectedShipmentsToXlsx,
+  formatSelectionCountLabel,
+  getSelectedShipmentsInOrder,
+  getSelectionState,
+} from "../utils/shipmentExport.ts";
 import {
   CARRIER_OPTIONS,
   getDisplayCarrierName,
@@ -274,7 +282,11 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
   });
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
-  const [systemMessage, setSystemMessage] = useState<{ type: 'success' | 'error', text: string } | null>(null);
+  const [systemMessage, setSystemMessage] = useState<{
+    type: 'success' | 'error' | 'warning';
+    text: string;
+    action?: 'clear-selection';
+  } | null>(null);
 
   // Navigation state inside Admin
   const [activeTab, setActiveTab] = useState<"fleet" | "add" | "update" | "mawb" | "backups">("fleet");
@@ -285,8 +297,18 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
     [shipments]
   );
 
-  // Selection states
+  // Selection states (active milestone control shipment)
   const [selectedShipment, setSelectedShipment] = useState<Shipment | null>(null);
+
+  // Selective multi-record export & print states (independent of selectedShipment)
+  const [selectedTrackingNumbers, setSelectedTrackingNumbers] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
+  const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const systemMessageTimerRef = useRef<number | null>(null);
 
   // Filter & Search states
   const [searchQuery, setSearchQuery] = useState("");
@@ -545,11 +567,19 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
     }
   };
 
-  const showSystemMessage = (type: 'success' | 'error', text: string) => {
-    setSystemMessage({ type, text });
-    setTimeout(() => {
+  const showSystemMessage = (
+    type: 'success' | 'error' | 'warning',
+    text: string,
+    action?: 'clear-selection'
+  ) => {
+    if (systemMessageTimerRef.current !== null) {
+      window.clearTimeout(systemMessageTimerRef.current);
+    }
+    setSystemMessage({ type, text, action });
+    systemMessageTimerRef.current = window.setTimeout(() => {
       setSystemMessage(null);
-    }, 5000);
+      systemMessageTimerRef.current = null;
+    }, action ? 8000 : 5000);
   };
 
   // Auth handler using Supabase Auth
@@ -590,6 +620,9 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
   const handleLogout = async () => {
     setIsAuthenticated(false);
     setAdminUser(null);
+    setSelectedTrackingNumbers(new Set());
+    setExportMenuOpen(false);
+    setPrintPreviewOpen(false);
     localStorage.removeItem("shipplix_admin_session");
     try {
       await supabase.auth.signOut();
@@ -1429,6 +1462,12 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
       if (selectedShipment?.trackingNumber === trackingNumber) {
         setSelectedShipment(null);
       }
+      setSelectedTrackingNumbers((prev) => {
+        if (!prev.has(trackingNumber)) return prev;
+        const next = new Set(prev);
+        next.delete(trackingNumber);
+        return next;
+      });
       fetchDashboardData();
     } catch (err) {
       showSystemMessage("error", "Network error deleting shipment.");
@@ -1566,6 +1605,154 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
     return matchesSearch && matchesDest && matchesService && matchesStatus;
   });
 
+  // Selective multi-record export & print derived state
+  const visibleTrackingIds = filteredShipments.map((s) => s.trackingNumber);
+  const selectionState = getSelectionState(visibleTrackingIds, selectedTrackingNumbers);
+  const selectedRecordsForExport = useMemo(
+    () => getSelectedShipmentsInOrder(shipments, selectedTrackingNumbers),
+    [shipments, selectedTrackingNumbers]
+  );
+
+  // Keep Select All checkbox indeterminate state synced
+  useEffect(() => {
+    if (selectAllCheckboxRef.current) {
+      selectAllCheckboxRef.current.indeterminate = selectionState.someVisibleSelected;
+    }
+  }, [selectionState.someVisibleSelected, selectionState.allVisibleSelected, activeTab]);
+
+  // Close Export Selected dropdown on outside click or Escape key
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setExportMenuOpen(false);
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [exportMenuOpen]);
+
+  // Prune tracking numbers from selection only if a shipment no longer exists after reload
+  useEffect(() => {
+    if (loading || shipments.length === 0) return;
+    const validIds = new Set(shipments.map((s) => s.trackingNumber));
+    setSelectedTrackingNumbers((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      prev.forEach((id) => {
+        if (validIds.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+  }, [shipments, loading]);
+
+  const toggleShipmentSelection = (trackingNumber: string) => {
+    setSelectedTrackingNumbers((prev) => {
+      const next = new Set(prev);
+      if (next.has(trackingNumber)) {
+        next.delete(trackingNumber);
+      } else {
+        next.add(trackingNumber);
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectAllVisible = () => {
+    if (visibleTrackingIds.length === 0) return;
+    setSelectedTrackingNumbers((prev) => {
+      const next = new Set(prev);
+      if (selectionState.allVisibleSelected) {
+        for (const id of visibleTrackingIds) {
+          next.delete(id);
+        }
+      } else {
+        for (const id of visibleTrackingIds) {
+          next.add(id);
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleClearSelection = () => {
+    setSelectedTrackingNumbers(new Set());
+    setExportMenuOpen(false);
+  };
+
+  const handleToggleExportMenu = () => {
+    if (!isAuthenticated) {
+      showSystemMessage("error", "Administrator authentication required to export shipment data.");
+      return;
+    }
+    if (selectedRecordsForExport.length === 0) {
+      setExportMenuOpen(false);
+      showSystemMessage(
+        "warning",
+        "No shipments selected. Select one or more shipment checkboxes before exporting."
+      );
+      return;
+    }
+    setExportMenuOpen((prev) => !prev);
+  };
+
+  const handleExportSelectedFormat = (format: "csv" | "xlsx") => {
+    if (!isAuthenticated) {
+      showSystemMessage("error", "Administrator authentication required to export shipment data.");
+      return;
+    }
+    const records = getSelectedShipmentsInOrder(shipments, selectedTrackingNumbers);
+    if (records.length === 0) {
+      setExportMenuOpen(false);
+      showSystemMessage(
+        "warning",
+        "No shipments selected. Select one or more shipment checkboxes before exporting."
+      );
+      return;
+    }
+    try {
+      const count = records.length;
+      const label = count === 1 ? "1 selected shipment" : `${count} selected shipments`;
+      if (format === "csv") {
+        exportSelectedShipmentsToCsv(records);
+        showSystemMessage("success", `Exported ${label} to CSV.`, "clear-selection");
+      } else {
+        exportSelectedShipmentsToXlsx(records);
+        showSystemMessage("success", `Exported ${label} to Excel (.xlsx).`, "clear-selection");
+      }
+      setExportMenuOpen(false);
+    } catch (err: any) {
+      showSystemMessage("error", err?.message || "Failed to export selected shipments.");
+    }
+  };
+
+  const handlePrintSelected = () => {
+    if (!isAuthenticated) {
+      showSystemMessage("error", "Administrator authentication required to print shipment records.");
+      return;
+    }
+    if (selectedRecordsForExport.length === 0) {
+      showSystemMessage(
+        "warning",
+        "No shipments selected. Select one or more shipment checkboxes before printing."
+      );
+      return;
+    }
+    setExportMenuOpen(false);
+    setPrintPreviewOpen(true);
+  };
+
   // Unique list of destinations in DB for filter
   const uniqueDestinations = Array.from(new Set(shipments.map(s => s.destinationCountry)));
 
@@ -1671,17 +1858,36 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
 
       {/* System Toast Alerts */}
       {systemMessage && (
-        <div className={`fixed bottom-4 right-4 z-50 p-4 rounded-xl shadow-xl flex items-center space-x-3 border ${
-          systemMessage.type === "success" 
-            ? "bg-emerald-50 text-emerald-800 border-emerald-200" 
-            : "bg-red-50 text-red-800 border-red-200"
-        } animate-bounce`}>
+        <div
+          role={systemMessage.type === "success" ? "status" : "alert"}
+          className={`print:hidden fixed bottom-4 right-4 z-50 p-4 rounded-xl shadow-xl flex flex-wrap items-center gap-3 border max-w-md ${
+            systemMessage.type === "success"
+              ? "bg-emerald-50 text-emerald-900 border-emerald-200"
+              : systemMessage.type === "warning"
+              ? "bg-amber-50 text-amber-900 border-amber-300"
+              : "bg-red-50 text-red-900 border-red-200"
+          }`}
+        >
           {systemMessage.type === "success" ? (
             <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
+          ) : systemMessage.type === "warning" ? (
+            <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0" />
           ) : (
             <AlertCircle className="h-5 w-5 text-red-600 shrink-0" />
           )}
-          <span className="text-xs font-semibold font-mono">{systemMessage.text}</span>
+          <span className="text-xs font-semibold font-mono leading-snug">{systemMessage.text}</span>
+          {systemMessage.action === "clear-selection" && selectedTrackingNumbers.size > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                handleClearSelection();
+                setSystemMessage(null);
+              }}
+              className="ml-auto bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors shrink-0"
+            >
+              Clear Selection
+            </button>
+          )}
         </div>
       )}
 
@@ -1895,12 +2101,155 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
             </div>
           </div>
 
+          {/* Selective Export & Printing Action Bar */}
+          <div className={`p-3 sm:px-4 sm:py-3 rounded-xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            selectionState.selectedCount > 0
+              ? "bg-[#032B73]/5 border-[#032B73]/30 shadow-xs"
+              : "bg-white border-gray-200"
+          }`}>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span
+                id="selected-records-counter"
+                aria-live="polite"
+                className={`inline-flex items-center space-x-2 px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition-colors ${
+                  selectionState.selectedCount > 0
+                    ? "bg-[#032B73] text-white border border-[#032B73]"
+                    : "bg-slate-100 text-gray-600 border border-gray-200"
+                }`}
+              >
+                {selectionState.selectedCount > 0 && (
+                  <span className="h-2 w-2 rounded-full bg-[#FFD700] shrink-0" />
+                )}
+                <span>{formatSelectionCountLabel(selectionState.selectedCount)}</span>
+              </span>
+
+              {selectionState.hiddenSelectedCount > 0 && (
+                <span className="text-[11px] font-mono text-amber-800 bg-amber-50 border border-amber-200 px-2 py-1 rounded">
+                  {selectionState.hiddenSelectedCount} hidden by current filter
+                </span>
+              )}
+
+              {selectionState.selectedCount > 0 && (
+                <button
+                  id="btn-clear-selection"
+                  type="button"
+                  onClick={handleClearSelection}
+                  className="inline-flex items-center space-x-1 text-xs font-bold text-gray-600 hover:text-red-700 hover:bg-red-50 px-2.5 py-1.5 rounded-lg border border-transparent hover:border-red-200 transition-colors"
+                >
+                  <Eraser className="h-3.5 w-3.5" />
+                  <span>Clear Selection</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Export Selected Dropdown */}
+              <div className="relative" ref={exportMenuRef}>
+                <button
+                  id="btn-export-selected"
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={exportMenuOpen}
+                  onClick={handleToggleExportMenu}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center space-x-1.5 shadow-sm border ${
+                    selectionState.selectedCount > 0
+                      ? "bg-[#032B73] hover:bg-blue-900 text-white border-[#032B73]"
+                      : "bg-white hover:bg-slate-50 text-gray-600 border-gray-300"
+                  }`}
+                >
+                  <Download className="h-4 w-4" />
+                  <span>Export Selected</span>
+                  <ChevronDown className="h-3.5 w-3.5 opacity-80" />
+                </button>
+
+                {exportMenuOpen && selectionState.selectedCount > 0 && (
+                  <div
+                    role="menu"
+                    aria-label="Export selected shipment format"
+                    className="absolute right-0 mt-1.5 w-52 bg-white rounded-xl border border-gray-200 shadow-xl py-1.5 z-30 animate-[fadeIn_0.15s_ease-out]"
+                  >
+                    <p className="px-3 py-1 text-[10px] font-mono font-bold uppercase text-gray-400 border-b border-gray-100">
+                      {selectionState.selectedCount}{" "}
+                      {selectionState.selectedCount === 1 ? "record" : "records"} ready
+                    </p>
+                    <button
+                      id="btn-export-selected-csv"
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleExportSelectedFormat("csv")}
+                      className="w-full px-3 py-2.5 text-left text-xs font-semibold text-gray-800 hover:bg-blue-50 hover:text-[#032B73] flex items-center space-x-2.5 transition-colors"
+                    >
+                      <FileText className="h-4 w-4 text-emerald-600 shrink-0" />
+                      <div>
+                        <span className="block font-bold">Export as CSV</span>
+                        <span className="block text-[10px] text-gray-400 font-mono">
+                          Comma-separated (.csv)
+                        </span>
+                      </div>
+                    </button>
+                    <button
+                      id="btn-export-selected-xlsx"
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleExportSelectedFormat("xlsx")}
+                      className="w-full px-3 py-2.5 text-left text-xs font-semibold text-gray-800 hover:bg-blue-50 hover:text-[#032B73] flex items-center space-x-2.5 transition-colors"
+                    >
+                      <FileSpreadsheet className="h-4 w-4 text-emerald-700 shrink-0" />
+                      <div>
+                        <span className="block font-bold">Export as Excel</span>
+                        <span className="block text-[10px] text-gray-400 font-mono">
+                          Workbook (.xlsx)
+                        </span>
+                      </div>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Print Selected Button */}
+              <button
+                id="btn-print-selected"
+                type="button"
+                onClick={handlePrintSelected}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center space-x-1.5 shadow-sm border ${
+                  selectionState.selectedCount > 0
+                    ? "bg-[#FFD700] hover:bg-yellow-400 text-[#032B73] border-[#FFD700]"
+                    : "bg-white hover:bg-slate-50 text-gray-600 border-gray-300"
+                }`}
+              >
+                <Printer className="h-4 w-4" />
+                <span>Print Selected</span>
+              </button>
+            </div>
+          </div>
+
           {/* Core Shipments Data Table */}
           <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-50 border-b border-gray-100 text-[11px] font-mono font-bold text-gray-500 uppercase">
+                    <th className="py-3 pl-3 pr-1 w-11 text-center">
+                      <label
+                        className="inline-flex items-center justify-center p-1.5 rounded hover:bg-slate-200/70 cursor-pointer"
+                        title={
+                          selectionState.allVisibleSelected
+                            ? "Deselect all displayed shipments"
+                            : "Select all displayed shipments"
+                        }
+                      >
+                        <input
+                          ref={selectAllCheckboxRef}
+                          id="checkbox-select-all"
+                          type="checkbox"
+                          checked={selectionState.allVisibleSelected}
+                          onChange={toggleSelectAllVisible}
+                          disabled={filteredShipments.length === 0}
+                          aria-label="Select all displayed shipments"
+                          className="h-4 w-4 rounded border-gray-300 text-[#032B73] accent-[#032B73] focus:ring-2 focus:ring-[#032B73]/30 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                        />
+                      </label>
+                    </th>
                     <th className="py-3 px-4">Tracking Number</th>
                     <th className="py-3 px-4">Consignor & Receiver</th>
                     <th className="py-3 px-4">Destination</th>
@@ -1913,13 +2262,36 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
                   {filteredShipments.length > 0 ? (
                     filteredShipments.map((s) => {
                       const isSel = selectedShipment?.trackingNumber === s.trackingNumber;
+                      const isChecked = selectedTrackingNumbers.has(s.trackingNumber);
                       return (
                         <tr 
                           key={s.trackingNumber}
-                          className={`hover:bg-slate-50/50 transition-colors ${
-                            isSel ? "bg-blue-50/20" : ""
+                          aria-selected={isChecked}
+                          className={`transition-colors ${
+                            isChecked
+                              ? "bg-blue-50/75 shadow-[inset_4px_0_0_#FFD700] hover:bg-blue-50"
+                              : isSel
+                              ? "bg-blue-50/20 hover:bg-slate-50/70"
+                              : "hover:bg-slate-50/60"
                           }`}
                         >
+                          {/* Independent Row Selection Checkbox */}
+                          <td className="py-3.5 pl-3 pr-1 text-center align-middle">
+                            <label
+                              className="inline-flex items-center justify-center p-2 rounded-lg hover:bg-slate-200/60 cursor-pointer"
+                              title={`Select shipment ${s.trackingNumber}`}
+                            >
+                              <input
+                                id={`checkbox-select-${s.trackingNumber}`}
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => toggleShipmentSelection(s.trackingNumber)}
+                                aria-label={`Select shipment ${s.trackingNumber}`}
+                                className="h-4 w-4 rounded border-gray-300 text-[#032B73] accent-[#032B73] focus:ring-2 focus:ring-[#032B73]/30 cursor-pointer"
+                              />
+                            </label>
+                          </td>
+
                           {/* Tracking details */}
                           <td className="py-3.5 px-4">
                             <div className="font-mono font-bold text-gray-900 flex items-center space-x-1.5">
@@ -2094,7 +2466,7 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
                     })
                   ) : (
                     <tr>
-                      <td colSpan={6} className="py-12 text-center text-gray-400 font-mono">
+                      <td colSpan={7} className="py-12 text-center text-gray-400 font-mono">
                         No active shipments matching your filters.
                       </td>
                     </tr>
@@ -3533,6 +3905,16 @@ export default function AdminPanel({ onTrackingRequest }: AdminPanelProps) {
           </div>
 
         </div>
+      )}
+
+      {/* Printable Selected Shipments Manifest Modal (direct child for clean @media print isolation) */}
+      {isAuthenticated && printPreviewOpen && selectedRecordsForExport.length > 0 && (
+        <SelectedShipmentsPrintModal
+          shipments={selectedRecordsForExport}
+          adminEmail={adminUser?.email}
+          onClose={() => setPrintPreviewOpen(false)}
+          onClearSelection={handleClearSelection}
+        />
       )}
 
     </div>
